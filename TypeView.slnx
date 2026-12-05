@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TypeView/TypeView.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TypeView.Tests/TypeView.Tests.csproj" />
+  </Folder>
+</Solution>

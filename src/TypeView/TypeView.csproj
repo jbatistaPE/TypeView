@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>typeview</ToolCommandName>
+    <PackageId>TypeView</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>jbatistaPE</Authors>
+    <Description>Interactive class diagrams for C# code. Reads .cs files with Roslyn (no build) and writes one self-contained, offline HTML file. Derived from EFViz (MIT).</Description>
+    <PackageTags>csharp;roslyn;class-diagram;visualization;dotnet-tool</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/jbatistaPE/TypeView</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/jbatistaPE/TypeView</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="viewer\template.html" LogicalName="viewer.template.html" />
+    <EmbeddedResource Include="viewer\styles.css" LogicalName="viewer.styles.css" />
+    <EmbeddedResource Include="viewer\app.js" LogicalName="viewer.app.js" />
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.12.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TypeView.Tests" />
+  </ItemGroup>
+
+</Project>
