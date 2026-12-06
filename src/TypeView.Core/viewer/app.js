@@ -561,30 +561,50 @@
     return a.x < b.x + b.w + GAP && b.x < a.x + a.w + GAP && a.y < b.y + b.h + GAP && b.y < a.y + a.h + GAP;
   }
 
-  /* Grows a rectangle by the frame margin, so a box tested against it keeps its own frame clear too. */
-  const inflate = (r) => ({ x: r.x - FRAME_PAD, y: r.y - FRAME_PAD, w: r.w + FRAME_PAD * 2, h: r.h + FRAME_PAD * 2 + FRAME_HEAD });
+  /* The frame drawn around a set of boxes (same geometry as frameBoxes). */
+  function frameAround(rects) {
+    const x1 = Math.min(...rects.map((r) => r.x)), y1 = Math.min(...rects.map((r) => r.y));
+    const x2 = Math.max(...rects.map((r) => r.x + r.w)), y2 = Math.max(...rects.map((r) => r.y + r.h));
+    return { x: x1 - FRAME_PAD, y: y1 - FRAME_PAD - FRAME_HEAD, w: x2 - x1 + FRAME_PAD * 2, h: y2 - y1 + FRAME_PAD * 2 + FRAME_HEAD };
+  }
 
-  /* Rectangles a moved box must stay clear of: sibling boxes, and (when grouped) other namespaces' frames. */
-  function obstaclesFor(movingIds, ns) {
-    const rects = [];
+  /*
+   * What a drag must stay clear of. boxes: sibling boxes (all boxes when not grouped).
+   * frames: other namespaces' frames and collapsed blocks, tested against the moved boxes'
+   * whole frame, since the frame stretches over every box of the namespace. fixed: the
+   * siblings that stay put and so also shape that frame.
+   */
+  function obstaclesFor(items, ns) {
+    const movingIds = new Set(['ns:' + ns, ...items.map(([n]) => n.type.id)]);
+    const boxes = [], frames = [], fixed = [];
     for (const t of state.displayed.types) {
       const n = state.layout.get(t.id);
       if (!n || movingIds.has(t.id)) continue;
-      if (!state.groupNs) rects.push(n);
-      else if (t.isNamespace) rects.push(inflate(n));
-      else if (nsOf(t) === ns) rects.push(n);
+      if (!state.groupNs) boxes.push(n);
+      else if (t.isNamespace) frames.push(n);
+      else if (nsOf(t) === ns) boxes.push(n), fixed.push(n);
     }
-    if (state.groupNs) for (const [other, f] of frameBoxes()) if (other !== ns) rects.push(inflate(f));
-    return rects;
+    if (state.groupNs) for (const [other, f] of frameBoxes()) if (other !== ns) frames.push(f);
+    // Overlaps that already exist (old saved positions) must not lock the drag: ignore them.
+    const start = items.map(([n]) => n);
+    const own = state.groupNs ? frameAround(fixed.concat(start)) : null;
+    return {
+      boxes: boxes.filter((o) => !start.some((r) => overlaps(r, o))),
+      frames: frames.filter((o) => !own || !overlaps(own, o)),
+      fixed,
+    };
   }
 
   /* Moves the boxes by (dx, dy) if they stay clear; otherwise slides along one axis, or stays put. */
   function moveWithoutCollision(items, dx, dy, obstacles) {
     if (!items.length) return;
-    const clear = (ddx, ddy) => items.every(([n, ox, oy]) => {
-      const r = { x: ox + ddx, y: oy + ddy, w: n.w, h: n.h };
-      return !obstacles.some((o) => overlaps(r, o));
-    });
+    const clear = (ddx, ddy) => {
+      const moved = items.map(([n, ox, oy]) => ({ x: ox + ddx, y: oy + ddy, w: n.w, h: n.h }));
+      if (moved.some((r) => obstacles.boxes.some((o) => overlaps(r, o)))) return false;
+      if (!state.groupNs) return true;
+      const own = frameAround(obstacles.fixed.concat(moved));
+      return !obstacles.frames.some((o) => overlaps(own, o));
+    };
     const [cx, cy] = [items[0][0].x - items[0][1], items[0][0].y - items[0][2]];
     const next = clear(dx, dy) ? [dx, dy] : clear(dx, cy) ? [dx, cy] : clear(cx, dy) ? [cx, dy] : [cx, cy];
     for (const [n, ox, oy] of items) {
@@ -953,13 +973,13 @@
       state.view.y = drag.origY + dy;
       applyViewTransform();
     } else if (drag.kind === 'node' && drag.moved) {
-      drag.obstacles ??= obstaclesFor(new Set([drag.id]), nsOf(drag.node.type));
+      drag.obstacles ??= obstaclesFor([[drag.node]], nsOf(drag.node.type));
       moveWithoutCollision([[drag.node, drag.origX, drag.origY]], dx / state.view.k, dy / state.view.k, drag.obstacles);
       drag.el.setAttribute('transform', `translate(${drag.node.x},${drag.node.y})`);
       redrawFrames();
       redrawEdges();
     } else if (drag.kind === 'frame' && drag.moved) {
-      drag.obstacles ??= obstaclesFor(new Set(['ns:' + drag.ns, ...drag.moving.map(([n]) => n.type.id)]), drag.ns);
+      drag.obstacles ??= obstaclesFor(drag.moving, drag.ns);
       moveWithoutCollision(drag.moving, dx / state.view.k, dy / state.view.k, drag.obstacles);
       render(false);
     }
