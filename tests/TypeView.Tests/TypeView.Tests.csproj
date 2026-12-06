@@ -15,6 +15,13 @@
   <ItemGroup>
     <Using Include="Xunit" />
     <ProjectReference Include="..\..\src\TypeView\TypeView.csproj" />
+    <ProjectReference Include="..\..\src\TypeView.Db\TypeView.Db.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- EF example projects read as text by the TypeView.Db tests; never compiled. -->
+    <Compile Remove="fixtures/**" />
+    <None Remove="fixtures/**" />
   </ItemGroup>
 
 </Project>

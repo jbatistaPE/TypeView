@@ -5,6 +5,12 @@ Interactive class diagrams for C#, straight from the source code.
 TypeView reads your `.cs` files with the Roslyn parser (no build, no project load)
 and writes one self-contained `index.html` that opens offline in any browser.
 
+Two tools share the same viewer, each writing its own page:
+
+- `typeview`: C# types (classes, records, enums…) and how they relate.
+- `typeview-db`: Entity Framework Core tables, from DbContexts, migrations and the model
+  snapshot, with a timeline of migrations (the EFViz database view).
+
 ## Usage
 
 ```
@@ -39,11 +45,28 @@ In the page: drag boxes, zoom with the wheel, pan by dragging the background, se
 with `/`, filter by project and namespace, show or hide external types, and click a box
 to fade everything but its own links and open its details.
 
-To unclutter: compact all boxes to their header with the toolbar button, or double-click
-one box to compact or expand just that one. Click a namespace title to collapse the whole
+To unclutter: compact all boxes to their header with the toolbar button, or use the
+▾/▸ button on a box (or double-click it) to compact or expand just that one. Click a namespace title to collapse the whole
 frame into one block (its links then point to the block), click the block to expand it,
-and drag a title to move the frame. Box positions are kept in the browser. Export to SVG
+and drag a title to move the frame. A box or frame being dragged stops before it would
+overlap another one, and slides along the free axis. Box positions are kept in the browser. Export to SVG
 or PNG.
+
+## Database view: typeview-db
+
+```
+typeview-db <folder | file.slnx> -o <output> [-c <DbContext>]
+```
+
+- Finds every `DbContext` under the folder (a `.slnx` is read through its folder), with its
+  migrations and model snapshot, or its `OnModelCreating` and entity classes when there are none.
+- `-c <DbContext>`: only that context. Default output: `typeview-db/index.html`.
+
+The page shows one box per table, view, join table or owned type, colored by kind, with
+columns, primary keys and foreign keys, grouped by schema. Lines are drawn for
+many-to-one, one-to-one, many-to-many (via the join table) and owned types. A timeline at
+the bottom steps through the migrations (arrow keys, space to play), and marks what each
+one added, modified or removed. Join tables can be hidden.
 
 ## Limits
 
@@ -57,6 +80,7 @@ external base type is taken as an interface when its name follows the `IName` co
 dotnet build TypeView.slnx
 dotnet test --solution TypeView.slnx
 dotnet run --project src/TypeView -- <folder | file.slnx> -o out
+dotnet run --project src/TypeView.Db -- <folder | file.slnx> -o out-db
 ```
 
 ## Credits and license
@@ -64,7 +88,8 @@ dotnet run --project src/TypeView -- <folder | file.slnx> -o out
 TypeView is derived from [EFViz](https://github.com/thedigitaljedi86/EFViz)
 by the EFViz contributors, released under the MIT License. The interactive viewer
 (layout, pan and zoom, drag, search, details panel, themes, export) and the HTML
-emitter are adapted from EFViz.
+emitter are adapted from EFViz, and `typeview-db` includes the EFViz EF Core parser
+(`src/TypeView.Db`) and its tests and example projects (`tests/TypeView.Tests`).
 
 TypeView is released under the MIT License. See [LICENSE](LICENSE), which keeps the
 original EFViz copyright and permission notice.

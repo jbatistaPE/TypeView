@@ -30,9 +30,31 @@
     },
   };
 
-  const TYPES = new Map(DATA.types.map((t) => [t.id, t]));
-  const PROJECTS = [...new Set(DATA.types.filter((t) => !t.isExternal).map((t) => t.project))].sort();
-  const NAMESPACES = [...new Set(DATA.types.filter((t) => !t.isExternal).map((t) => t.namespace))].sort();
+  // typeview-db output carries DbContexts with a migration timeline; typeview output has one model.
+  const DB = Array.isArray(DATA.contexts) && DATA.contexts.length > 0;
+  let MODEL = { types: DATA.types, links: DATA.links }; // on screen (db: selected context and step)
+  let LAYOUT_MODEL = MODEL; // laid out (db: every step, so boxes keep their place while scrubbing)
+  let TYPES = new Map();
+  let PROJECTS = [];
+  let NAMESPACES = [];
+
+  function ctx() {
+    return DATA.contexts[state.ctxIndex];
+  }
+
+  function setModel() {
+    if (DB) {
+      const steps = ctx().steps;
+      MODEL = { types: steps[state.step].types, links: steps[state.step].links };
+      const union = new Map();
+      for (const s of steps) for (const t of s.types) if (!union.has(t.id)) union.set(t.id, t);
+      LAYOUT_MODEL = { types: [...union.values()], links: steps.flatMap((s) => s.links) };
+    }
+    TYPES = new Map([...LAYOUT_MODEL.types, ...MODEL.types].map((t) => [t.id, t]));
+    const declared = MODEL.types.filter((t) => !t.isExternal);
+    PROJECTS = [...new Set(declared.map((t) => t.project))].sort();
+    NAMESPACES = [...new Set(declared.map((t) => t.namespace))].sort();
+  }
 
   const state = {
     selected: null,
@@ -40,6 +62,10 @@
     searchHits: [],
     searchCursor: -1,
     showExternal: store.get('showExternal', false),
+    ctxIndex: 0,
+    step: 0,
+    playTimer: null,
+    hideJoins: store.get('hideJoins', true),
     groupNs: store.get('groupNs', true),
     compactAll: store.get('compactAll', false),
     compactOverride: new Set(),
@@ -53,7 +79,6 @@
 
   const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.dataset.mode = store.get('mode', prefersDark ? 'dark' : 'light');
-  document.documentElement.dataset.accent = store.get('accent', 'indigo');
 
   /* ---------------- text measurement ---------------- */
 
@@ -77,7 +102,8 @@
 
   function subtitle(t) {
     if (t.isExternal) return 'external';
-    if (t.isNamespace) return `${t.count} types · click to expand`;
+    if (t.isNamespace) return `${t.count} ${DB ? 'tables' : 'types'} · click to expand`;
+    if (t.subtitle) return t.subtitle;
     return t.bases.length ? ': ' + t.bases.join(', ') : t.namespace;
   }
 
@@ -94,7 +120,7 @@
   }
 
   function nodeSize(t) {
-    let w = textWidth(t.name, FONT_TITLE) + 110;
+    let w = textWidth(t.name, FONT_TITLE) + 128;
     w = Math.max(w, textWidth(subtitle(t), '10.5px sans-serif') + 30);
     for (const m of isCompact(t) ? [] : t.members.slice(0, MAX_ROWS)) {
       w = Math.max(w, 30 + textWidth(m.name, FONT_ROW) + 26 + textWidth(m.type, FONT_TYPE) + PAD_X);
@@ -112,7 +138,7 @@
   }
 
   function posKey() {
-    return 'pos:' + DATA.root + (state.groupNs ? ':ns' : '');
+    return 'pos:' + DATA.root + (DB ? ':' + ctx().name : '') + (state.groupNs ? ':ns' : '');
   }
 
   function computeLayout(types, links) {
@@ -256,12 +282,20 @@
 
   /* ---------------- rendering: nodes ---------------- */
 
-  const KIND_CHIP = { class: 'CLASS', record: 'RECORD', 'record struct': 'RECORD STRUCT', struct: 'STRUCT', interface: 'INTERFACE', enum: 'ENUM', namespace: 'NAMESPACE' };
+  const KIND_CHIP = {
+    class: 'CLASS', record: 'RECORD', 'record struct': 'RECORD STRUCT', struct: 'STRUCT', interface: 'INTERFACE', enum: 'ENUM',
+    namespace: 'NAMESPACE', table: 'TABLE', view: 'VIEW', join: 'JOIN', owned: 'OWNED',
+  };
+
+  /* Key icons from EFViz. */
+  const ICON_KEY = 'M7.5 1.2a4 4 0 0 0-3.9 4.9L.4 9.3a.9.9 0 0 0-.26.63v1.62c0 .5.4.9.9.9h1.62c.5 0 .9-.4.9-.9v-.72h.72c.5 0 .9-.4.9-.9v-.72h.72c.24 0 .47-.1.64-.26l.53-.53A4 4 0 1 0 7.5 1.2Zm1.3 4a1.3 1.3 0 1 1 0-2.6 1.3 1.3 0 0 1 0 2.6Z';
+  const ICON_LINK = 'M5.2 6.8a3 3 0 0 0 4.2.3l1.8-1.6A3 3 0 0 0 7.2 1L6.1 2a.75.75 0 1 0 1 1.1l1.1-1a1.5 1.5 0 0 1 2 2.2L8.4 5.9a1.5 1.5 0 0 1-2.1-.1.75.75 0 0 0-1.1 1Zm1.6-1.6a3 3 0 0 0-4.2-.3L.8 6.5A3 3 0 0 0 4.8 11l1.1-1a.75.75 0 1 0-1-1.1l-1.1 1a1.5 1.5 0 0 1-2-2.2l1.8-1.6a1.5 1.5 0 0 1 2.1.1.75.75 0 0 0 1.1-1Z';
 
   function renderNode(t, node) {
     const g = el('g', { class: 'node kind-' + t.kind.replace(' ', '-'), 'data-entity': t.id, transform: `translate(${node.x},${node.y})` });
     if (t.isExternal) g.classList.add('external');
     if (t.isNamespace) g.classList.add('ns-collapsed');
+    if (t.change) g.classList.add('diff-' + t.change);
     if (state.selected === t.id) g.classList.add('selected');
 
     el('rect', { class: 'node-box', width: node.w, height: node.h, rx: 10 }, g);
@@ -274,15 +308,25 @@
     }
     text(g, PAD_X, 18.5, t.name, 'node-title');
     text(g, PAD_X, 33, subtitle(t), 'node-subtitle');
-    if (KIND_CHIP[t.kind]) text(g, node.w - 9, 17, KIND_CHIP[t.kind], 'chip-kind', 'end');
+    const canToggle = !t.isExternal && !t.isNamespace && t.members.length > 0;
+    if (KIND_CHIP[t.kind]) text(g, node.w - (canToggle ? 26 : 9), 17, KIND_CHIP[t.kind], 'chip-kind', 'end');
+    if (canToggle) {
+      // ▾/▸ compacts or expands just this box; the toolbar button does all of them.
+      const btn = text(g, node.w - 9, 18, isCompact(t) ? '▸' : '▾', 'node-toggle', 'end');
+      el('title', {}, btn).textContent = isCompact(t) ? 'Expand this box' : 'Compact this box';
+    }
     if (isCompact(t)) return g;
 
     el('line', { class: 'row-sep', x1: 0, y1: HEADER_H, x2: node.w, y2: HEADER_H }, g);
     t.members.slice(0, MAX_ROWS).forEach((m, i) => {
-      const cy = HEADER_H + i * ROW_H + ROW_H / 2;
-      el('circle', { class: 'col-icon', cx: PAD_X + 2.5, cy, r: 1.8 }, g);
-      text(g, PAD_X + 14, cy + 4, m.name, 'col-name');
-      text(g, node.w - PAD_X + 2, cy + 4, m.type, 'col-type', 'end');
+      const y = HEADER_H + i * ROW_H;
+      const cy = y + ROW_H / 2;
+      if (m.change) el('rect', { class: 'row-bg ' + m.change, x: 1, y, width: node.w - 2, height: ROW_H }, g);
+      if (m.isKey) el('path', { d: ICON_KEY, class: 'col-icon pk', transform: `translate(${PAD_X - 3},${cy - 6}) scale(0.92)` }, g);
+      else if (m.isForeignKey) el('path', { d: ICON_LINK, class: 'col-icon fk', transform: `translate(${PAD_X - 3},${cy - 6})` }, g);
+      else el('circle', { class: 'col-icon', cx: PAD_X + 2.5, cy, r: 1.8 }, g);
+      text(g, PAD_X + 14, cy + 4, m.name, 'col-name' + (m.isKey ? ' pk' : '') + (m.change ? ' ' + m.change : ''));
+      text(g, node.w - PAD_X + 2, cy + 4, m.type, 'col-type' + (m.change === 'removed' ? ' removed' : ''), 'end');
     });
     if (t.members.length > MAX_ROWS) {
       const y = HEADER_H + MAX_ROWS * ROW_H;
@@ -351,6 +395,10 @@
       case 'one':
         el('path', { class: 'edge-end', d: `M ${x + 6 * d} ${y - 5.5} L ${x + 6 * d} ${y + 5.5}` }, g);
         break;
+      case 'one-optional':
+        el('path', { class: 'edge-end', d: `M ${x + 4 * d} ${y - 5.5} L ${x + 4 * d} ${y + 5.5}` }, g);
+        el('circle', { class: 'edge-end hollow', cx: x + 11 * d, cy: y, r: 4 }, g);
+        break;
       case 'triangle':
         el('path', { class: 'edge-end hollow', d: `M ${x} ${y} L ${x + 11 * d} ${y - 6.5} L ${x + 11 * d} ${y + 6.5} Z` }, g);
         break;
@@ -360,14 +408,19 @@
     }
   }
 
-  const LINK_CLASS = { implements: 'implements', typedId: 'typed-id' };
-  const LINK_TEXT = { inherits: 'inherits', implements: 'implements', composition: 'has', collection: 'has many', typedId: 'refers by id to' };
+  const LINK_CLASS = { implements: 'implements', typedId: 'typed-id', owned: 'implements' };
+  const LINK_TEXT = {
+    inherits: 'inherits', implements: 'implements', composition: 'has', collection: 'has many', typedId: 'refers by id to',
+    manyToOne: '* : 1', oneToOne: '1 : 1', manyToMany: '* : *', owned: 'is owned by',
+  };
 
   function renderEdge(link, index, siblings, edgeId) {
     const geo = edgePath(link, index, siblings);
     if (!geo) return null;
     const g = el('g', { class: 'edge', 'data-edge': edgeId });
     if (LINK_CLASS[link.kind]) g.classList.add(LINK_CLASS[link.kind]);
+    if (link.change) g.classList.add('diff-' + link.change);
+    const target = link.isRequired ? 'one' : 'one-optional';
 
     el('path', { class: 'edge-line', d: geo.d }, g);
     el('path', { class: 'edge-hit', d: geo.d }, g);
@@ -387,6 +440,21 @@
         break;
       case 'typedId':
         drawEnd(g, geo.to, 'one');
+        break;
+      case 'manyToOne':
+        drawEnd(g, geo.from, 'many');
+        drawEnd(g, geo.to, target);
+        break;
+      case 'oneToOne':
+        drawEnd(g, geo.from, 'one');
+        drawEnd(g, geo.to, target);
+        break;
+      case 'manyToMany':
+        drawEnd(g, geo.from, 'many');
+        drawEnd(g, geo.to, 'many');
+        break;
+      case 'owned':
+        drawEnd(g, geo.to, 'diamond');
         break;
     }
 
@@ -408,12 +476,16 @@
 
   function visibleModel() {
     const declaredVisible = (t) => !t.isExternal && !state.hiddenProjects.has(t.project) && !state.hiddenNamespaces.has(t.namespace);
-    const shown = new Set(DATA.types.filter(declaredVisible).map((t) => t.id));
+    const shown = new Set(MODEL.types.filter(declaredVisible).map((t) => t.id));
     if (state.showExternal) {
-      for (const l of DATA.links) if (shown.has(l.from) && TYPES.get(l.to)?.isExternal) shown.add(l.to);
+      for (const l of MODEL.links) if (shown.has(l.from) && TYPES.get(l.to)?.isExternal) shown.add(l.to);
     }
-    let types = DATA.types.filter((t) => shown.has(t.id));
-    let links = DATA.links.filter((l) => shown.has(l.from) && shown.has(l.to));
+    if (DB && state.hideJoins) {
+      // From EFViz: join tables collapse into many-to-many lines.
+      for (const t of MODEL.types) if (t.kind === 'join') shown.delete(t.id);
+    }
+    let types = MODEL.types.filter((t) => shown.has(t.id));
+    let links = MODEL.links.filter((l) => shown.has(l.from) && shown.has(l.to) && (state.hideJoins || l.kind !== 'manyToMany'));
     if (!state.groupNs || !state.collapsedNs.size) return { types, links };
 
     // Collapsed namespaces become one block; their links are redirected to it.
@@ -448,7 +520,7 @@
   function placeBlocks(dm) {
     for (const b of dm.types.filter((t) => t.isNamespace)) {
       let x = Infinity, y = Infinity;
-      for (const t of DATA.types) {
+      for (const t of LAYOUT_MODEL.types) {
         const n = nsOf(t) === b.ns && state.layout.get(t.id);
         if (n) {
           x = Math.min(x, n.x);
@@ -460,13 +532,10 @@
     }
   }
 
-  function redrawFrames() {
-    const layer = viewport.querySelector('.frames');
-    if (!layer || !state.displayed) return;
-    layer.innerHTML = '';
-    if (!state.groupNs) return;
+  /* Frame rectangle of each visible namespace, from the boxes inside it. */
+  function frameBoxes() {
     const boxes = new Map();
-    for (const t of state.displayed.types) {
+    for (const t of state.displayed?.types ?? []) {
       const n = !t.isNamespace && state.layout.get(t.id);
       if (!n) continue;
       const b = boxes.get(nsOf(t)) ?? { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, count: 0 };
@@ -477,15 +546,64 @@
       b.count++;
       boxes.set(nsOf(t), b);
     }
+    const frames = new Map();
     for (const [ns, b] of boxes) {
-      const x = b.x1 - FRAME_PAD;
-      const y = b.y1 - FRAME_PAD - FRAME_HEAD;
-      const w = b.x2 - b.x1 + FRAME_PAD * 2;
-      const h = b.y2 - b.y1 + FRAME_PAD * 2 + FRAME_HEAD;
+      frames.set(ns, { x: b.x1 - FRAME_PAD, y: b.y1 - FRAME_PAD - FRAME_HEAD, w: b.x2 - b.x1 + FRAME_PAD * 2, h: b.y2 - b.y1 + FRAME_PAD * 2 + FRAME_HEAD, count: b.count });
+    }
+    return frames;
+  }
+
+  /* ---------------- collisions: a drag never ends on top of another box or frame ---------------- */
+
+  const GAP = 10;
+
+  function overlaps(a, b) {
+    return a.x < b.x + b.w + GAP && b.x < a.x + a.w + GAP && a.y < b.y + b.h + GAP && b.y < a.y + a.h + GAP;
+  }
+
+  /* Grows a rectangle by the frame margin, so a box tested against it keeps its own frame clear too. */
+  const inflate = (r) => ({ x: r.x - FRAME_PAD, y: r.y - FRAME_PAD, w: r.w + FRAME_PAD * 2, h: r.h + FRAME_PAD * 2 + FRAME_HEAD });
+
+  /* Rectangles a moved box must stay clear of: sibling boxes, and (when grouped) other namespaces' frames. */
+  function obstaclesFor(movingIds, ns) {
+    const rects = [];
+    for (const t of state.displayed.types) {
+      const n = state.layout.get(t.id);
+      if (!n || movingIds.has(t.id)) continue;
+      if (!state.groupNs) rects.push(n);
+      else if (t.isNamespace) rects.push(inflate(n));
+      else if (nsOf(t) === ns) rects.push(n);
+    }
+    if (state.groupNs) for (const [other, f] of frameBoxes()) if (other !== ns) rects.push(inflate(f));
+    return rects;
+  }
+
+  /* Moves the boxes by (dx, dy) if they stay clear; otherwise slides along one axis, or stays put. */
+  function moveWithoutCollision(items, dx, dy, obstacles) {
+    if (!items.length) return;
+    const clear = (ddx, ddy) => items.every(([n, ox, oy]) => {
+      const r = { x: ox + ddx, y: oy + ddy, w: n.w, h: n.h };
+      return !obstacles.some((o) => overlaps(r, o));
+    });
+    const [cx, cy] = [items[0][0].x - items[0][1], items[0][0].y - items[0][2]];
+    const next = clear(dx, dy) ? [dx, dy] : clear(dx, cy) ? [dx, cy] : clear(cx, dy) ? [cx, dy] : [cx, cy];
+    for (const [n, ox, oy] of items) {
+      n.x = ox + next[0];
+      n.y = oy + next[1];
+    }
+  }
+
+  function redrawFrames() {
+    const layer = viewport.querySelector('.frames');
+    if (!layer || !state.displayed) return;
+    layer.innerHTML = '';
+    if (!state.groupNs) return;
+    for (const [ns, f] of frameBoxes()) {
+      const { x, y, w, h } = f;
       const g = el('g', { class: 'ns-frame', 'data-ns': ns }, layer);
       el('rect', { class: 'ns-body', x, y, width: w, height: h, rx: 14 }, g);
       el('path', { class: 'ns-head', d: `M ${x} ${y + 14} a14 14 0 0 1 14 -14 h ${w - 28} a14 14 0 0 1 14 14 v ${FRAME_HEAD - 14} h ${-w} Z` }, g);
-      text(g, x + 14, y + 22, `▾ ${ns}  ·  ${b.count} types`, 'ns-title');
+      text(g, x + 14, y + 22, `▾ ${ns}  ·  ${f.count} types`, 'ns-title');
       el('title', {}, g).textContent = 'Click to collapse, drag to move';
     }
   }
@@ -505,11 +623,11 @@
     state.displayed = dm;
     if (relayout || !state.layout.size) {
       // Lay out every type once, so filtering never reshuffles the boxes.
-      state.layout = computeLayout(DATA.types, DATA.links);
+      state.layout = computeLayout(LAYOUT_MODEL.types, LAYOUT_MODEL.links);
     }
     for (const t of dm.types) {
       const node = state.layout.get(t.id);
-      if (node && !t.isNamespace) Object.assign(node, nodeSize(t));
+      if (node && !t.isNamespace) Object.assign(node, nodeSize(t), { type: t });
     }
     placeBlocks(dm);
 
@@ -554,10 +672,89 @@
     const members = declared.reduce((s, t) => s + t.members.length, 0);
     const collapsed = dm.types.filter((t) => t.isNamespace && t.ns !== '(external)').reduce((s, t) => s + t.count, 0);
     $('stats').innerHTML =
-      `<span><b>${declared.length + collapsed}</b> types</span>` +
-      `<span><b>${dm.links.length}</b> links</span>` +
-      `<span><b>${members}</b> members</span>`;
-    $('subTitle').textContent = PROJECTS.length === 1 ? PROJECTS[0] : `${PROJECTS.length} projects`;
+      `<span><b>${declared.length + collapsed}</b> ${DB ? 'tables' : 'types'}</span>` +
+      `<span><b>${dm.links.length}</b> ${DB ? 'relations' : 'links'}</span>` +
+      `<span><b>${members}</b> ${DB ? 'columns' : 'members'}</span>` +
+      (DB && ctx().provider ? `<span class="badge"><span class="dot"></span>${esc(ctx().provider)}</span>` : '');
+    $('subTitle').textContent = DB
+      ? ctx().steps[state.step].label
+      : PROJECTS.length === 1 ? PROJECTS[0] : `${PROJECTS.length} projects`;
+  }
+
+  /* ---------------- db: contexts and migration timeline (from EFViz) ---------------- */
+
+  function gotoStep(i) {
+    const steps = ctx().steps;
+    const next = Math.max(0, Math.min(steps.length - 1, i));
+    if (next === state.step) return;
+    state.step = next;
+    setModel();
+    buildFilters();
+    render(false);
+    renderTimeline();
+  }
+
+  function stopPlay() {
+    clearInterval(state.playTimer);
+    state.playTimer = null;
+    $('iconPlay').style.display = '';
+    $('iconPause').style.display = 'none';
+  }
+
+  function togglePlay() {
+    if (state.playTimer) return stopPlay();
+    if (state.step >= ctx().steps.length - 1) gotoStep(0);
+    $('iconPlay').style.display = 'none';
+    $('iconPause').style.display = '';
+    state.playTimer = setInterval(() => {
+      if (state.step >= ctx().steps.length - 1) stopPlay();
+      else gotoStep(state.step + 1);
+    }, 1400);
+  }
+
+  function renderTimeline() {
+    const wrap = $('tlSteps');
+    wrap.innerHTML = '';
+    const steps = ctx().steps;
+    steps.forEach((s, i) => {
+      if (i > 0) {
+        const conn = document.createElement('div');
+        conn.className = 'tl-connector' + (i <= state.step ? ' past' : '');
+        wrap.appendChild(conn);
+      }
+      const btn = document.createElement('button');
+      btn.className = 'tl-step' + (i === state.step ? ' active' : i < state.step ? ' past' : '');
+      btn.title = s.id;
+      const when = s.timestamp ? s.timestamp.slice(0, 10) : s.kind === 'pending' ? 'not in a migration' : '';
+      btn.innerHTML =
+        (s.changeCount && i > 0 ? `<span class="tl-changes-badge">${s.changeCount}</span>` : '') +
+        '<span class="tl-dot"></span>' +
+        `<span class="tl-name">${esc(s.label)}</span>` +
+        `<span class="tl-date">${esc(when)}${i === steps.length - 1 ? (when ? ' · ' : '') + 'latest' : ''}</span>`;
+      btn.addEventListener('click', () => {
+        stopPlay();
+        gotoStep(i);
+      });
+      wrap.appendChild(btn);
+    });
+    $('tlPrev').disabled = state.step <= 0;
+    $('tlNext').disabled = state.step >= steps.length - 1;
+    wrap.querySelector('.tl-step.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function selectContext(i) {
+    stopPlay();
+    state.ctxIndex = i;
+    state.step = ctx().steps.length - 1;
+    state.hiddenProjects.clear();
+    state.hiddenNamespaces.clear();
+    state.collapsedNs.clear();
+    closeDetails();
+    setModel();
+    buildFilters();
+    render(true);
+    renderTimeline();
+    fitToView();
   }
 
   /* ---------------- focus: a selected box shows only its own links ---------------- */
@@ -596,22 +793,32 @@
     viewport.querySelectorAll('.node').forEach((n) => n.classList.toggle('selected', n.dataset.entity === id));
     applyFocus();
 
-    $('dTitle').innerHTML = esc(t.name) + `<span class="pill">${esc(KIND_CHIP[t.kind] ?? t.kind.toUpperCase())}</span>`;
+    const CHANGE_PILL = { added: '<span class="pill add">NEW</span>', modified: '<span class="pill mod">CHG</span>', removed: '<span class="pill rem">DEL</span>' };
+    $('dTitle').innerHTML = esc(t.name) + `<span class="pill">${esc(KIND_CHIP[t.kind] ?? t.kind.toUpperCase())}</span>` + (CHANGE_PILL[t.change] ?? '');
     $('dSub').textContent = t.isExternal ? 'Not declared in the scanned code' : t.id;
 
     const body = $('dBody');
     body.innerHTML = '';
 
     if (!t.isExternal) {
-      const kv = [['Project', t.project], ['Namespace', t.namespace || '(global)']];
-      if (t.bases.length) kv.push(['Bases', t.bases.join(', ')]);
+      const kv = DB
+        ? [['Table', t.subtitle ?? t.name], ['DbContext', t.project], ['Schema', t.namespace]]
+        : [['Project', t.project], ['Namespace', t.namespace || '(global)']];
+      if (t.bases.length) kv.push([DB ? 'Inherits' : 'Bases', t.bases.join(', ')]);
       if (t.file) kv.push(['File', t.file]);
       section(body, 'Overview', `<dl class="d-kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`);
 
+      const flags = (m) =>
+        (m.isKey ? '<span class="pill pk">PK</span>' : '') +
+        (m.isForeignKey ? '<span class="pill fk">FK</span>' : '') +
+        (m.isCollection ? '<span class="pill">MANY</span>' : '') +
+        (m.isNullable ? '<span class="pill">NULL</span>' : '') +
+        (CHANGE_PILL[m.change] ?? '');
       const rows = t.members
-        .map((m) => `<tr><td class="c-name">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${m.isCollection ? '<span class="pill">MANY</span>' : ''}${m.isNullable ? '<span class="pill">NULL</span>' : ''}</td></tr>`)
+        .map((m) => `<tr><td class="c-name">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${flags(m)}</td></tr>`)
         .join('');
-      section(body, `${t.kind === 'enum' ? 'Values' : 'Members'} (${t.members.length})`, `<table class="d-table">${rows}</table>`);
+      const title = DB ? 'Columns' : t.kind === 'enum' ? 'Values' : 'Members';
+      section(body, `${title} (${t.members.length})`, `<table class="d-table">${rows}</table>`);
     }
 
     const links = state.displayed.links.filter((l) => l.from === id || l.to === id);
@@ -717,6 +924,10 @@
   host.addEventListener('pointerdown', (ev) => {
     const nodeEl = ev.target.closest('.node');
     const frameEl = ev.target.classList.contains('ns-head') ? ev.target.closest('.ns-frame') : null;
+    if (nodeEl && ev.target.closest('.node-toggle')) {
+      toggleBox(nodeEl.dataset.entity);
+      return;
+    }
     if (frameEl) {
       drag = startFrameDrag(frameEl.dataset.ns, ev);
     } else if (nodeEl && nodeEl.classList.contains('ns-collapsed')) {
@@ -742,16 +953,14 @@
       state.view.y = drag.origY + dy;
       applyViewTransform();
     } else if (drag.kind === 'node' && drag.moved) {
-      drag.node.x = drag.origX + dx / state.view.k;
-      drag.node.y = drag.origY + dy / state.view.k;
+      drag.obstacles ??= obstaclesFor(new Set([drag.id]), nsOf(drag.node.type));
+      moveWithoutCollision([[drag.node, drag.origX, drag.origY]], dx / state.view.k, dy / state.view.k, drag.obstacles);
       drag.el.setAttribute('transform', `translate(${drag.node.x},${drag.node.y})`);
       redrawFrames();
       redrawEdges();
     } else if (drag.kind === 'frame' && drag.moved) {
-      for (const [n, ox, oy] of drag.moving) {
-        n.x = ox + dx / state.view.k;
-        n.y = oy + dy / state.view.k;
-      }
+      drag.obstacles ??= obstaclesFor(new Set(['ns:' + drag.ns, ...drag.moving.map(([n]) => n.type.id)]), drag.ns);
+      moveWithoutCollision(drag.moving, dx / state.view.k, dy / state.view.k, drag.obstacles);
       render(false);
     }
   });
@@ -786,13 +995,17 @@
     const t = nodeEl && TYPES.get(nodeEl.dataset.entity);
     if (!nodeEl) {
       if (!ev.target.closest('.ns-frame')) fitToView();
-    } else if (t && !t.isExternal) {
-      // Double-click flips this box between compact and expanded.
-      if (state.compactOverride.has(t.id)) state.compactOverride.delete(t.id);
-      else state.compactOverride.add(t.id);
-      render(false);
+    } else if (t && !t.isExternal && !ev.target.closest('.node-toggle')) {
+      toggleBox(t.id); // double-click does the same as the ▾/▸ button
     }
   });
+
+  /* One box between compact and expanded, against the global setting. */
+  function toggleBox(id) {
+    if (state.compactOverride.has(id)) state.compactOverride.delete(id);
+    else state.compactOverride.add(id);
+    render(false);
+  }
 
   /* ---------------- search ---------------- */
 
@@ -846,17 +1059,18 @@
       if (state.selected && !visibleModel().types.some((t) => t.id === state.selected)) closeDetails();
       render(false);
     };
+    // Rebuilt when the db context or step changes, so handlers are assigned, not added.
     menu.innerHTML =
       `<div class="menu-head">${esc(label)}</div>` +
       '<div class="filter-actions"><button data-all="1">All</button><button data-all="0">None</button></div>' +
-      values.map((v) => `<label><input type="checkbox" value="${esc(v)}" checked> ${esc(v || '(global)')}</label>`).join('');
-    menu.addEventListener('click', (ev) => ev.stopPropagation());
-    menu.addEventListener('change', (ev) => {
+      values.map((v) => `<label><input type="checkbox" value="${esc(v)}"${hidden.has(v) ? '' : ' checked'}> ${esc(v || '(global)')}</label>`).join('');
+    menu.onclick = (ev) => ev.stopPropagation();
+    menu.onchange = (ev) => {
       if (ev.target.checked) hidden.delete(ev.target.value);
       else hidden.add(ev.target.value);
       rerender();
-    });
-    menu.querySelectorAll('[data-all]').forEach((b) => b.addEventListener('click', () => {
+    };
+    menu.querySelectorAll('[data-all]').forEach((b) => (b.onclick = () => {
       const all = b.dataset.all === '1';
       menu.querySelectorAll('input').forEach((i) => {
         i.checked = all;
@@ -865,13 +1079,19 @@
       });
       rerender();
     }));
-    $(btnId).addEventListener('click', (ev) => {
+    $(btnId).onclick = (ev) => {
       ev.stopPropagation();
       const open = menu.hidden;
       closeMenus();
       menu.hidden = !open;
       $(btnId).setAttribute('aria-expanded', String(open));
-    });
+    };
+    $(btnId).classList.toggle('active', hidden.size > 0);
+  }
+
+  function buildFilters() {
+    buildFilter('projectMenu', 'projectBtn', PROJECTS, state.hiddenProjects, DB ? 'DbContexts' : 'Projects');
+    buildFilter('namespaceMenu', 'namespaceBtn', NAMESPACES, state.hiddenNamespaces, DB ? 'Schemas' : 'Namespaces');
   }
 
   function closeMenus() {
@@ -904,8 +1124,23 @@
     $('toggleCompact').classList.toggle('active', state.compactAll);
     render(true);
     fitToView();
-    toast(state.compactAll ? 'Boxes compacted (double-click one to expand it)' : 'Boxes expanded');
+    toast(state.compactAll ? 'Boxes compacted (▸ on a box expands just that one)' : 'Boxes expanded');
   });
+
+  $('toggleJoins').addEventListener('click', () => {
+    state.hideJoins = !state.hideJoins;
+    store.set('hideJoins', state.hideJoins);
+    $('toggleJoins').classList.toggle('active', !state.hideJoins);
+    render(false);
+    toast(state.hideJoins ? 'Join tables collapsed to many-to-many lines' : 'Join tables shown');
+  });
+
+  $('contextSelect').addEventListener('change', (ev) => selectContext(Number(ev.target.value)));
+  $('tlPrev').addEventListener('click', () => { stopPlay(); gotoStep(state.step - 1); });
+  $('tlNext').addEventListener('click', () => { stopPlay(); gotoStep(state.step + 1); });
+  $('tlFirst').addEventListener('click', () => { stopPlay(); gotoStep(0); });
+  $('tlLast').addEventListener('click', () => { stopPlay(); gotoStep(ctx().steps.length - 1); });
+  $('tlPlay').addEventListener('click', togglePlay);
 
   /* ---------------- toolbar ---------------- */
 
@@ -919,19 +1154,6 @@
     const dark = document.documentElement.dataset.mode === 'dark';
     $('iconMoon').style.display = dark ? 'none' : '';
     $('iconSun').style.display = dark ? '' : 'none';
-  }
-
-  document.querySelectorAll('.accent-swatch').forEach((sw) => {
-    sw.addEventListener('click', () => {
-      document.documentElement.dataset.accent = sw.dataset.accent;
-      store.set('accent', sw.dataset.accent);
-      syncAccentSwatches();
-    });
-  });
-  function syncAccentSwatches() {
-    document.querySelectorAll('.accent-swatch').forEach((sw) => {
-      sw.classList.toggle('active', sw.dataset.accent === document.documentElement.dataset.accent);
-    });
   }
 
   $('toggleLegend').addEventListener('click', () => $('legend').classList.toggle('hidden'));
@@ -965,6 +1187,14 @@
         ev.preventDefault();
         $('search').focus();
         break;
+      case 'ArrowLeft': if (DB) { stopPlay(); gotoStep(state.step - 1); } break;
+      case 'ArrowRight': if (DB) { stopPlay(); gotoStep(state.step + 1); } break;
+      case ' ':
+        if (DB) {
+          ev.preventDefault();
+          togglePlay();
+        }
+        break;
     }
   });
 
@@ -996,7 +1226,7 @@
     out.setAttribute('width', box.w + pad * 2);
     out.setAttribute('height', box.h + pad * 2);
     out.dataset.mode = document.documentElement.dataset.mode;
-    out.dataset.accent = document.documentElement.dataset.accent;
+    out.dataset.accent = 'indigo';
     const style = document.createElementNS(SVG_NS, 'style');
     style.textContent = document.querySelector('style').textContent;
     out.appendChild(style);
@@ -1063,13 +1293,29 @@
 
   /* ---------------- boot ---------------- */
 
-  buildFilter('projectMenu', 'projectBtn', PROJECTS, state.hiddenProjects, 'Projects');
-  buildFilter('namespaceMenu', 'namespaceBtn', NAMESPACES, state.hiddenNamespaces, 'Namespaces');
+  document.body.classList.add(DB ? 'db-mode' : 'types-mode');
+  if (DB) {
+    const select = $('contextSelect');
+    DATA.contexts.forEach((c, i) => {
+      const opt = document.createElement('option');
+      opt.value = i;
+      opt.textContent = c.name + (c.steps.some((s) => s.kind === 'migration') ? ` (${c.steps.filter((s) => s.kind === 'migration').length} migrations)` : '');
+      select.appendChild(opt);
+    });
+    state.step = ctx().steps.length - 1;
+    $('toggleJoins').classList.toggle('active', !state.hideJoins);
+    $('search').placeholder = 'Search tables & columns…';
+    $('namespaceBtn').title = 'Filter by schema';
+    $('projectBtn').title = 'Filter by DbContext';
+    $('toggleGroups').title = 'Group by schema';
+  }
+  setModel();
+  buildFilters();
+  if (DB) renderTimeline();
   $('toggleExternal').classList.toggle('active', state.showExternal);
   $('toggleGroups').classList.toggle('active', state.groupNs);
   $('toggleCompact').classList.toggle('active', state.compactAll);
   syncModeIcon();
-  syncAccentSwatches();
   render(true);
   fitToView();
   if (DATA.warnings?.length) console.warn('TypeView warnings:', DATA.warnings);

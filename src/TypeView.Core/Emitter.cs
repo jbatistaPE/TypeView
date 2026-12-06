@@ -13,7 +13,8 @@ public static class Emitter
 
     public static string EmitHtml(DiagramData data, string title)
     {
-        var version = typeof(Emitter).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()
+        // The calling tool's version (typeview or typeview-db), not this shared library's.
+        var version = (Assembly.GetEntryAssembly() ?? typeof(Emitter).Assembly).GetCustomAttribute<AssemblyInformationalVersionAttribute>()
             ?.InformationalVersion.Split('+')[0] ?? "0.0.0";
         // </script> inside the JSON payload would end the script block early.
         var json = JsonSerializer.Serialize(data, Json).Replace("<", "\\u003c");

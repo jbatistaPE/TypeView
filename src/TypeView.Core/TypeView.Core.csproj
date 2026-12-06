@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Shared by the typeview (C# classes) and typeview-db (EF Core) tools:
+       diagram model, HTML emitter and the interactive viewer. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>TypeView</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="viewer\template.html" LogicalName="viewer.template.html" />
+    <EmbeddedResource Include="viewer\styles.css" LogicalName="viewer.styles.css" />
+    <EmbeddedResource Include="viewer\app.js" LogicalName="viewer.app.js" />
+  </ItemGroup>
+
+</Project>

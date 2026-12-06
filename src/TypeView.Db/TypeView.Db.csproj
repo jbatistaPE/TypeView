@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>typeview-db</ToolCommandName>
+    <PackageId>TypeView.Db</PackageId>
+    <Version>0.1.0</Version>
+    <Authors>jbatistaPE</Authors>
+    <Description>Interactive database diagrams for Entity Framework Core, with a migration timeline. Reads DbContexts, migrations and model snapshots without building and writes one self-contained, offline HTML file. Derived from EFViz (MIT).</Description>
+    <PackageTags>entity-framework;ef-core;er-diagram;migrations;visualization;dotnet-tool</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/jbatistaPE/TypeView</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/jbatistaPE/TypeView</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TypeView.Core\TypeView.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TypeView.Tests" />
+  </ItemGroup>
+
+</Project>

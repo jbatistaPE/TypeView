@@ -21,10 +21,11 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="viewer\template.html" LogicalName="viewer.template.html" />
-    <EmbeddedResource Include="viewer\styles.css" LogicalName="viewer.styles.css" />
-    <EmbeddedResource Include="viewer\app.js" LogicalName="viewer.app.js" />
     <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TypeView.Core\TypeView.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>
