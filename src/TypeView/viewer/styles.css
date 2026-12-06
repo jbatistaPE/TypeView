@@ -328,10 +328,11 @@ button {
 :root[data-mode="dark"] .node .node-box {
   filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.45)) drop-shadow(0 6px 16px rgba(0, 0, 0, 0.30));
 }
-.node .node-header { fill: var(--accent-soft); }
+.node .node-header { fill: color-mix(in srgb, var(--kc, var(--accent)) 14%, transparent); }
 .node .node-title { fill: var(--text); font-weight: 650; font-size: 13.5px; }
 .node .node-subtitle { fill: var(--text-muted); font-size: 10.5px; }
-.node .header-accent { fill: var(--accent); }
+.node .header-accent { fill: var(--kc, var(--accent)); }
+.node .chip-kind { fill: var(--kc, var(--accent)); font-size: 9.5px; font-weight: 700; letter-spacing: 0.05em; }
 .node .col-name { fill: var(--text); font-size: 12px; }
 .node .col-name.pk { font-weight: 640; }
 .node .col-type { fill: var(--text-faint); font-size: 11px; font-family: var(--mono); }
@@ -345,21 +346,28 @@ button {
 .node.dimmed { opacity: 0.28; }
 .node:hover .node-box { stroke: var(--accent); }
 
-.node.diff-added .node-box { stroke: var(--added); stroke-width: 1.6; }
-.node.diff-added .node-header { fill: var(--added-bg); }
-.node.diff-added .header-accent { fill: var(--added); }
-.node.diff-modified .node-box { stroke: var(--modified); stroke-width: 1.6; }
-.node.diff-modified .header-accent { fill: var(--modified); }
-.node.diff-removed { opacity: 0.62; }
-.node.diff-removed .node-box { stroke: var(--removed); stroke-dasharray: 5 4; stroke-width: 1.4; }
-.node.diff-removed .node-header { fill: var(--removed-bg); }
-.node.diff-removed .header-accent { fill: var(--removed); }
-.node.diff-removed .node-title { text-decoration: line-through; }
+/* Color per kind of type (header, accent bar, chip, legend). */
+:root {
+  --k-class: #3f6fd8; --k-record: #0d8f85; --k-struct: #b7791f;
+  --k-enum: #7643d8; --k-interface: #c22f5d; --k-external: #8a96a3;
+}
+:root[data-mode="dark"] {
+  --k-class: #7d9cf2; --k-record: #3fc4b8; --k-struct: #e0a84a;
+  --k-enum: #a988ef; --k-interface: #ee7ba2; --k-external: #7b8794;
+}
+.kind-class { --kc: var(--k-class); }
+.kind-record { --kc: var(--k-record); }
+.kind-struct, .kind-record-struct { --kc: var(--k-struct); }
+.kind-enum { --kc: var(--k-enum); }
+.kind-interface { --kc: var(--k-interface); }
+.kind-external { --kc: var(--k-external); }
+.legend .kind-dot { width: 12px; height: 12px; border-radius: 3px; background: var(--kc); flex: none; margin-left: 17px; margin-right: 17px; }
 
-.node .row-flag { opacity: 0.9; }
-.node .col-name.added, .node .col-badge.added { fill: var(--added); }
-.node .col-name.removed { fill: var(--removed); text-decoration: line-through; }
-.node .col-type.removed { text-decoration: line-through; }
+/* Namespace frames. */
+.ns-frame .ns-body { fill: color-mix(in srgb, var(--text) 3%, transparent); stroke: var(--border-strong); stroke-width: 1; pointer-events: none; }
+.ns-frame .ns-head { fill: color-mix(in srgb, var(--text) 5%, transparent); cursor: move; }
+.ns-frame .ns-title { fill: var(--text-muted); font-size: 12.5px; font-weight: 650; pointer-events: none; }
+.node.ns-collapsed .node-box { stroke-width: 1.4; }
 .node .col-name.modified { fill: var(--modified); }
 .node .row-bg.added { fill: var(--added-bg); }
 .node .row-bg.removed { fill: var(--removed-bg); }

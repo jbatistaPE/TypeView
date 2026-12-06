@@ -40,6 +40,10 @@
     searchHits: [],
     searchCursor: -1,
     showExternal: store.get('showExternal', false),
+    groupNs: store.get('groupNs', true),
+    compactAll: store.get('compactAll', false),
+    compactOverride: new Set(),
+    collapsedNs: new Set(store.get('collapsedNs', [])),
     hiddenProjects: new Set(),
     hiddenNamespaces: new Set(),
     view: { x: 0, y: 0, k: 1 },
@@ -73,11 +77,17 @@
 
   function subtitle(t) {
     if (t.isExternal) return 'external';
+    if (t.isNamespace) return `${t.count} types · click to expand`;
     return t.bases.length ? ': ' + t.bases.join(', ') : t.namespace;
   }
 
+  /* A box shows only its header when compacted globally, unless toggled on its own (double-click). */
+  function isCompact(t) {
+    return t.isExternal || t.isNamespace || state.compactOverride.has(t.id) !== state.compactAll;
+  }
+
   function nodeHeight(t) {
-    if (t.isExternal) return HEADER_H;
+    if (isCompact(t)) return HEADER_H;
     const rows = Math.min(t.members.length, MAX_ROWS);
     const extra = t.members.length > MAX_ROWS ? 1 : 0;
     return HEADER_H + (rows + extra) * ROW_H + 8;
@@ -86,14 +96,78 @@
   function nodeSize(t) {
     let w = textWidth(t.name, FONT_TITLE) + 110;
     w = Math.max(w, textWidth(subtitle(t), '10.5px sans-serif') + 30);
-    for (const m of t.members.slice(0, MAX_ROWS)) {
+    for (const m of isCompact(t) ? [] : t.members.slice(0, MAX_ROWS)) {
       w = Math.max(w, 30 + textWidth(m.name, FONT_ROW) + 26 + textWidth(m.type, FONT_TYPE) + PAD_X);
     }
     return { w: Math.min(Math.max(Math.ceil(w), t.isExternal ? 120 : 200), 420), h: nodeHeight(t) };
   }
 
-  /* Layered layout from EFViz: link targets sit left of the types that use them. */
+  const FRAME_PAD = 28;
+  const FRAME_HEAD = 34;
+  const FRAME_GAP = 70;
+
+  function nsOf(t) {
+    if (t.isNamespace) return t.ns;
+    return t.isExternal ? '(external)' : t.namespace || '(global)';
+  }
+
+  function posKey() {
+    return 'pos:' + DATA.root + (state.groupNs ? ':ns' : '');
+  }
+
   function computeLayout(types, links) {
+    const nodes = state.groupNs ? groupedLayout(types, links) : layeredLayout(types, links);
+    const saved = store.get(posKey(), {});
+    for (const [id, node] of nodes) {
+      const p = saved[id];
+      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
+        node.x = p.x;
+        node.y = p.y;
+      }
+    }
+    return nodes;
+  }
+
+  /* One layered layout per namespace, then the namespace blocks packed in rows. */
+  function groupedLayout(types, links) {
+    const groups = new Map();
+    for (const t of types) (groups.get(nsOf(t)) ?? groups.set(nsOf(t), []).get(nsOf(t))).push(t);
+    const blocks = [...groups.keys()].sort().map((ns) => {
+      const members = groups.get(ns);
+      const ids = new Set(members.map((t) => t.id));
+      const nodes = layeredLayout(members, links.filter((l) => ids.has(l.from) && ids.has(l.to)));
+      let w = 0, h = 0;
+      for (const n of nodes.values()) {
+        w = Math.max(w, n.x + n.w);
+        h = Math.max(h, n.y + n.h);
+      }
+      return { nodes, w: w + FRAME_PAD * 2, h: h + FRAME_PAD * 2 + FRAME_HEAD };
+    });
+
+    // Shelf packing: rows about as wide as the square root of the total area.
+    const area = blocks.reduce((s, b) => s + (b.w + FRAME_GAP) * (b.h + FRAME_GAP), 0);
+    const rowWidth = Math.max(Math.sqrt(area) * 1.3, ...blocks.map((b) => b.w));
+    const all = new Map();
+    let x = 0, y = 0, rowH = 0;
+    for (const b of blocks) {
+      if (x > 0 && x + b.w > rowWidth) {
+        x = 0;
+        y += rowH + FRAME_GAP;
+        rowH = 0;
+      }
+      for (const [id, n] of b.nodes) {
+        n.x += x + FRAME_PAD;
+        n.y += y + FRAME_PAD + FRAME_HEAD;
+        all.set(id, n);
+      }
+      x += b.w + FRAME_GAP;
+      rowH = Math.max(rowH, b.h);
+    }
+    return all;
+  }
+
+  /* Layered layout from EFViz: link targets sit left of the types that use them. */
+  function layeredLayout(types, links) {
     const nodes = new Map();
     for (const t of types) {
       const { w, h } = nodeSize(t);
@@ -152,22 +226,15 @@
       }
       x += colW + COL_GAP_X;
     });
-
-    const saved = store.get('pos:' + DATA.root, {});
-    for (const [id, node] of nodes) {
-      const p = saved[id];
-      if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
-        node.x = p.x;
-        node.y = p.y;
-      }
-    }
     return nodes;
   }
 
   function savePositions() {
     const saved = {};
-    for (const [id, node] of state.layout) saved[id] = { x: Math.round(node.x), y: Math.round(node.y) };
-    store.set('pos:' + DATA.root, saved);
+    for (const [id, node] of state.layout) {
+      if (!node.type.isNamespace) saved[id] = { x: Math.round(node.x), y: Math.round(node.y) };
+    }
+    store.set(posKey(), saved);
   }
 
   /* ---------------- svg helpers ---------------- */
@@ -189,11 +256,12 @@
 
   /* ---------------- rendering: nodes ---------------- */
 
-  const KIND_CHIP = { class: 'CLASS', record: 'RECORD', 'record struct': 'RECORD STRUCT', struct: 'STRUCT', interface: 'INTERFACE', enum: 'ENUM' };
+  const KIND_CHIP = { class: 'CLASS', record: 'RECORD', 'record struct': 'RECORD STRUCT', struct: 'STRUCT', interface: 'INTERFACE', enum: 'ENUM', namespace: 'NAMESPACE' };
 
   function renderNode(t, node) {
-    const g = el('g', { class: 'node', 'data-entity': t.id, transform: `translate(${node.x},${node.y})` });
+    const g = el('g', { class: 'node kind-' + t.kind.replace(' ', '-'), 'data-entity': t.id, transform: `translate(${node.x},${node.y})` });
     if (t.isExternal) g.classList.add('external');
+    if (t.isNamespace) g.classList.add('ns-collapsed');
     if (state.selected === t.id) g.classList.add('selected');
 
     el('rect', { class: 'node-box', width: node.w, height: node.h, rx: 10 }, g);
@@ -206,8 +274,8 @@
     }
     text(g, PAD_X, 18.5, t.name, 'node-title');
     text(g, PAD_X, 33, subtitle(t), 'node-subtitle');
-    if (KIND_CHIP[t.kind]) text(g, node.w - 9, 17, KIND_CHIP[t.kind], 'chip-join', 'end');
-    if (t.isExternal) return g;
+    if (KIND_CHIP[t.kind]) text(g, node.w - 9, 17, KIND_CHIP[t.kind], 'chip-kind', 'end');
+    if (isCompact(t)) return g;
 
     el('line', { class: 'row-sep', x1: 0, y1: HEADER_H, x2: node.w, y2: HEADER_H }, g);
     t.members.slice(0, MAX_ROWS).forEach((m, i) => {
@@ -226,7 +294,7 @@
   /* ---------------- rendering: edges ---------------- */
 
   function memberY(node, memberName) {
-    const idx = memberName ? node.type.members.findIndex((m) => m.name === memberName) : -1;
+    const idx = memberName && !isCompact(node.type) ? node.type.members.findIndex((m) => m.name === memberName) : -1;
     if (idx === -1 || idx >= MAX_ROWS) return node.y + HEADER_H / 2;
     return node.y + HEADER_H + idx * ROW_H + ROW_H / 2;
   }
@@ -344,10 +412,90 @@
     if (state.showExternal) {
       for (const l of DATA.links) if (shown.has(l.from) && TYPES.get(l.to)?.isExternal) shown.add(l.to);
     }
-    return {
-      types: DATA.types.filter((t) => shown.has(t.id)),
-      links: DATA.links.filter((l) => shown.has(l.from) && shown.has(l.to)),
-    };
+    let types = DATA.types.filter((t) => shown.has(t.id));
+    let links = DATA.links.filter((l) => shown.has(l.from) && shown.has(l.to));
+    if (!state.groupNs || !state.collapsedNs.size) return { types, links };
+
+    // Collapsed namespaces become one block; their links are redirected to it.
+    const blocks = new Map();
+    const blockOf = new Map();
+    for (const t of types) {
+      const ns = nsOf(t);
+      if (!state.collapsedNs.has(ns)) continue;
+      if (!blocks.has(ns)) {
+        blocks.set(ns, { id: 'ns:' + ns, name: ns, ns, namespace: t.namespace, project: '', kind: 'namespace', bases: [], members: [], isExternal: false, isNamespace: true, count: 0 });
+      }
+      blocks.get(ns).count++;
+      blockOf.set(t.id, 'ns:' + ns);
+    }
+    const seen = new Set();
+    links = links
+      .map((l) => (blockOf.has(l.from) || blockOf.has(l.to)
+        ? { ...l, from: blockOf.get(l.from) ?? l.from, to: blockOf.get(l.to) ?? l.to, member: blockOf.has(l.from) ? null : l.member }
+        : l))
+      .filter((l) => {
+        if (l.from === l.to && l.from.startsWith('ns:')) return false;
+        const key = `${l.from}|${l.to}|${l.kind}|${l.member}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+    types = types.filter((t) => !blockOf.has(t.id)).concat([...blocks.values()]);
+    return { types, links };
+  }
+
+  /* A collapsed namespace sits where its frame was: at the top-left of its boxes. */
+  function placeBlocks(dm) {
+    for (const b of dm.types.filter((t) => t.isNamespace)) {
+      let x = Infinity, y = Infinity;
+      for (const t of DATA.types) {
+        const n = nsOf(t) === b.ns && state.layout.get(t.id);
+        if (n) {
+          x = Math.min(x, n.x);
+          y = Math.min(y, n.y);
+        }
+      }
+      const { w } = nodeSize(b);
+      state.layout.set(b.id, { type: b, w: Math.max(w, 240), h: HEADER_H, x: x - FRAME_PAD, y: y - FRAME_PAD - FRAME_HEAD });
+    }
+  }
+
+  function redrawFrames() {
+    const layer = viewport.querySelector('.frames');
+    if (!layer || !state.displayed) return;
+    layer.innerHTML = '';
+    if (!state.groupNs) return;
+    const boxes = new Map();
+    for (const t of state.displayed.types) {
+      const n = !t.isNamespace && state.layout.get(t.id);
+      if (!n) continue;
+      const b = boxes.get(nsOf(t)) ?? { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, count: 0 };
+      b.x1 = Math.min(b.x1, n.x);
+      b.y1 = Math.min(b.y1, n.y);
+      b.x2 = Math.max(b.x2, n.x + n.w);
+      b.y2 = Math.max(b.y2, n.y + n.h);
+      b.count++;
+      boxes.set(nsOf(t), b);
+    }
+    for (const [ns, b] of boxes) {
+      const x = b.x1 - FRAME_PAD;
+      const y = b.y1 - FRAME_PAD - FRAME_HEAD;
+      const w = b.x2 - b.x1 + FRAME_PAD * 2;
+      const h = b.y2 - b.y1 + FRAME_PAD * 2 + FRAME_HEAD;
+      const g = el('g', { class: 'ns-frame', 'data-ns': ns }, layer);
+      el('rect', { class: 'ns-body', x, y, width: w, height: h, rx: 14 }, g);
+      el('path', { class: 'ns-head', d: `M ${x} ${y + 14} a14 14 0 0 1 14 -14 h ${w - 28} a14 14 0 0 1 14 14 v ${FRAME_HEAD - 14} h ${-w} Z` }, g);
+      text(g, x + 14, y + 22, `▾ ${ns}  ·  ${b.count} types`, 'ns-title');
+      el('title', {}, g).textContent = 'Click to collapse, drag to move';
+    }
+  }
+
+  function toggleNamespace(ns) {
+    if (state.collapsedNs.has(ns)) state.collapsedNs.delete(ns);
+    else state.collapsedNs.add(ns);
+    store.set('collapsedNs', [...state.collapsedNs]);
+    if (state.selected && nsOf(TYPES.get(state.selected) ?? {}) === ns) closeDetails();
+    render(false);
   }
 
   /* ---------------- main render ---------------- */
@@ -359,14 +507,21 @@
       // Lay out every type once, so filtering never reshuffles the boxes.
       state.layout = computeLayout(DATA.types, DATA.links);
     }
+    for (const t of dm.types) {
+      const node = state.layout.get(t.id);
+      if (node && !t.isNamespace) Object.assign(node, nodeSize(t));
+    }
+    placeBlocks(dm);
 
     viewport.innerHTML = '';
+    el('g', { class: 'frames' }, viewport);
     el('g', { class: 'edges' }, viewport);
     const nodeLayer = el('g', { class: 'nodes' }, viewport);
     for (const t of dm.types) {
       const node = state.layout.get(t.id);
       if (node) nodeLayer.appendChild(renderNode(t, node));
     }
+    redrawFrames();
     redrawEdges();
 
     applySearchDim();
@@ -395,10 +550,11 @@
   }
 
   function renderStats(dm) {
-    const declared = dm.types.filter((t) => !t.isExternal);
+    const declared = dm.types.filter((t) => !t.isExternal && !t.isNamespace);
     const members = declared.reduce((s, t) => s + t.members.length, 0);
+    const collapsed = dm.types.filter((t) => t.isNamespace && t.ns !== '(external)').reduce((s, t) => s + t.count, 0);
     $('stats').innerHTML =
-      `<span><b>${declared.length}</b> types</span>` +
+      `<span><b>${declared.length + collapsed}</b> types</span>` +
       `<span><b>${dm.links.length}</b> links</span>` +
       `<span><b>${members}</b> members</span>`;
     $('subTitle').textContent = PROJECTS.length === 1 ? PROJECTS[0] : `${PROJECTS.length} projects`;
@@ -432,7 +588,7 @@
 
   function openDetails(id, keepIfMissing) {
     const t = state.displayed.types.find((x) => x.id === id);
-    if (!t) {
+    if (!t || t.isNamespace) {
       if (!keepIfMissing) closeDetails();
       return;
     }
@@ -553,9 +709,19 @@
 
   let drag = null;
 
+  function startFrameDrag(ns, ev) {
+    const moving = [...state.layout.values()].filter((n) => !n.type.isNamespace && nsOf(n.type) === ns);
+    return { kind: 'frame', ns, moving: moving.map((n) => [n, n.x, n.y]), startX: ev.clientX, startY: ev.clientY, moved: false };
+  }
+
   host.addEventListener('pointerdown', (ev) => {
     const nodeEl = ev.target.closest('.node');
-    if (nodeEl) {
+    const frameEl = ev.target.classList.contains('ns-head') ? ev.target.closest('.ns-frame') : null;
+    if (frameEl) {
+      drag = startFrameDrag(frameEl.dataset.ns, ev);
+    } else if (nodeEl && nodeEl.classList.contains('ns-collapsed')) {
+      drag = startFrameDrag(state.layout.get(nodeEl.dataset.entity).type.ns, ev);
+    } else if (nodeEl) {
       const id = nodeEl.dataset.entity;
       const node = state.layout.get(id);
       drag = { kind: 'node', id, node, startX: ev.clientX, startY: ev.clientY, origX: node.x, origY: node.y, moved: false, el: nodeEl };
@@ -579,7 +745,14 @@
       drag.node.x = drag.origX + dx / state.view.k;
       drag.node.y = drag.origY + dy / state.view.k;
       drag.el.setAttribute('transform', `translate(${drag.node.x},${drag.node.y})`);
+      redrawFrames();
       redrawEdges();
+    } else if (drag.kind === 'frame' && drag.moved) {
+      for (const [n, ox, oy] of drag.moving) {
+        n.x = ox + dx / state.view.k;
+        n.y = oy + dy / state.view.k;
+      }
+      render(false);
     }
   });
 
@@ -593,6 +766,9 @@
       } else {
         savePositions();
       }
+    } else if (drag.kind === 'frame') {
+      if (drag.moved) savePositions();
+      else toggleNamespace(drag.ns);
     } else if (drag.kind === 'pan' && !drag.moved) {
       closeDetails();
     }
@@ -606,7 +782,16 @@
   }, { passive: false });
 
   host.addEventListener('dblclick', (ev) => {
-    if (!ev.target.closest('.node')) fitToView();
+    const nodeEl = ev.target.closest('.node');
+    const t = nodeEl && TYPES.get(nodeEl.dataset.entity);
+    if (!nodeEl) {
+      if (!ev.target.closest('.ns-frame')) fitToView();
+    } else if (t && !t.isExternal) {
+      // Double-click flips this box between compact and expanded.
+      if (state.compactOverride.has(t.id)) state.compactOverride.delete(t.id);
+      else state.compactOverride.add(t.id);
+      render(false);
+    }
   });
 
   /* ---------------- search ---------------- */
@@ -703,6 +888,25 @@
     toast(state.showExternal ? 'External types shown' : 'External types hidden');
   });
 
+  $('toggleGroups').addEventListener('click', () => {
+    state.groupNs = !state.groupNs;
+    store.set('groupNs', state.groupNs);
+    $('toggleGroups').classList.toggle('active', state.groupNs);
+    render(true);
+    fitToView();
+    toast(state.groupNs ? 'Grouped by namespace' : 'Namespace groups off');
+  });
+
+  $('toggleCompact').addEventListener('click', () => {
+    state.compactAll = !state.compactAll;
+    state.compactOverride.clear();
+    store.set('compactAll', state.compactAll);
+    $('toggleCompact').classList.toggle('active', state.compactAll);
+    render(true);
+    fitToView();
+    toast(state.compactAll ? 'Boxes compacted (double-click one to expand it)' : 'Boxes expanded');
+  });
+
   /* ---------------- toolbar ---------------- */
 
   $('modeToggle').addEventListener('click', () => {
@@ -743,7 +947,7 @@
   });
   $('zoomFit').addEventListener('click', fitToView);
   $('zoomReset').addEventListener('click', () => {
-    store.set('pos:' + DATA.root, {});
+    store.set(posKey(), {});
     render(true);
     fitToView();
     toast('Layout reset');
@@ -862,6 +1066,8 @@
   buildFilter('projectMenu', 'projectBtn', PROJECTS, state.hiddenProjects, 'Projects');
   buildFilter('namespaceMenu', 'namespaceBtn', NAMESPACES, state.hiddenNamespaces, 'Namespaces');
   $('toggleExternal').classList.toggle('active', state.showExternal);
+  $('toggleGroups').classList.toggle('active', state.groupNs);
+  $('toggleCompact').classList.toggle('active', state.compactAll);
   syncModeIcon();
   syncAccentSwatches();
   render(true);
