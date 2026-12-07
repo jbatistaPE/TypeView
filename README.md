@@ -38,6 +38,9 @@ typeview src/Projects/Sidi.Projects.Domain -o out/projects-domain
 - External types (from .NET or referenced libraries, such as `DateOnly` or `Result`)
   as dashed ghost boxes, hidden by default. C# keywords (`string`, `int`, `decimal`…)
   never become boxes.
+- XML doc comments: the `/// <summary>` of types, properties and enum values, and the
+  `<param>` of record parameters, shown in the details panel and as a hover hint on the
+  box and on each row. In `typeview-db`, column comments (`HasComment`) show the same way.
 - One color per kind of type: class, record, struct / record struct, enum, interface.
 - One frame per namespace (can be turned off), each laid out on its own.
 

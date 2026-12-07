@@ -6,6 +6,7 @@ public sealed record ProjectSources(string Name, string Dir, IReadOnlyList<strin
 /// <summary>
 /// A row in a box: a property, record parameter or enum value (typeview), or a column (typeview-db).
 /// Change is "added", "modified" or "removed" when a migration step changed it.
+/// Summary is the member's XML doc summary (typeview) or column comment (typeview-db).
 /// </summary>
 public sealed record Member(
     string Name,
@@ -14,11 +15,13 @@ public sealed record Member(
     bool IsNullable,
     bool IsKey = false,
     bool IsForeignKey = false,
-    string? Change = null);
+    string? Change = null,
+    string? Summary = null);
 
 /// <summary>
 /// A box in the diagram: a type declared in the scanned code, an external type (ghost box),
 /// or a table (typeview-db). Subtitle overrides the default line under the name.
+/// Summary is the type's XML doc summary.
 /// </summary>
 public sealed record TypeNode(
     string Id,
@@ -31,7 +34,8 @@ public sealed record TypeNode(
     string? File,
     bool IsExternal,
     string? Subtitle = null,
-    string? Change = null);
+    string? Change = null,
+    string? Summary = null);
 
 /// <summary>
 /// A line between two boxes. Kind: inherits, implements, composition, collection, typedId (typeview);

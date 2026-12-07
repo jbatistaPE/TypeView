@@ -93,7 +93,7 @@ public static class EfMapper
         var type = col.StoreType ?? col.ClrType ?? "";
         if (!col.IsRequired && !type.EndsWith('?') && !type.Contains("nullable", StringComparison.OrdinalIgnoreCase)) type += "?";
         return new Member(col.ColumnName.Length > 0 ? col.ColumnName : col.Name, type, false, !col.IsRequired,
-            col.IsPrimaryKey == true, col.IsForeignKey == true, change);
+            col.IsPrimaryKey == true, col.IsForeignKey == true, change, col.Comment);
     }
 
     private static Link MapRelationship(Ef.Relationship r, Ef.Model model, string? change)

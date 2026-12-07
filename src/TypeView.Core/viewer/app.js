@@ -297,6 +297,9 @@
     if (t.isNamespace) g.classList.add('ns-collapsed');
     if (t.change) g.classList.add('diff-' + t.change);
     if (state.selected === t.id) g.classList.add('selected');
+    // Hover hint: the type's /// summary (rows with their own summary show theirs).
+    if (t.summary) el('title', {}, g).textContent = `${t.name}
+${t.summary}`;
 
     el('rect', { class: 'node-box', width: node.w, height: node.h, rx: 10 }, g);
     if (!t.isExternal) {
@@ -327,6 +330,8 @@
       else el('circle', { class: 'col-icon', cx: PAD_X + 2.5, cy, r: 1.8 }, g);
       text(g, PAD_X + 14, cy + 4, m.name, 'col-name' + (m.isKey ? ' pk' : '') + (m.change ? ' ' + m.change : ''));
       text(g, node.w - PAD_X + 2, cy + 4, m.type, 'col-type' + (m.change === 'removed' ? ' removed' : ''), 'end');
+      // Transparent strip on top of the row, so hovering anywhere on it shows the member's summary.
+      if (m.summary) el('title', {}, el('rect', { class: 'row-hit', x: 1, y, width: node.w - 2, height: ROW_H }, g)).textContent = `${m.name}: ${m.summary}`;
     });
     if (t.members.length > MAX_ROWS) {
       const y = HEADER_H + MAX_ROWS * ROW_H;
@@ -820,6 +825,7 @@
     const body = $('dBody');
     body.innerHTML = '';
 
+    if (t.summary) section(body, 'Summary', `<p class="d-summary">${esc(t.summary)}</p>`);
     if (!t.isExternal) {
       const kv = DB
         ? [['Table', t.subtitle ?? t.name], ['DbContext', t.project], ['Schema', t.namespace]]
@@ -835,7 +841,8 @@
         (m.isNullable ? '<span class="pill">NULL</span>' : '') +
         (CHANGE_PILL[m.change] ?? '');
       const rows = t.members
-        .map((m) => `<tr><td class="c-name">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${flags(m)}</td></tr>`)
+        .map((m) => `<tr${m.summary ? ' class="has-doc"' : ''}><td class="c-name">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${flags(m)}</td></tr>` +
+          (m.summary ? `<tr class="doc-row"><td colspan="3">${esc(m.summary)}</td></tr>` : ''))
         .join('');
       const title = DB ? 'Columns' : t.kind === 'enum' ? 'Values' : 'Members';
       section(body, `${title} (${t.members.length})`, `<table class="d-table">${rows}</table>`);

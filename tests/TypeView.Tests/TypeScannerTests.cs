@@ -47,4 +47,35 @@ public class TypeScannerTests
         Assert.Equal(["Open", "Closed"], merged.Single(t => t.Kind == "enum").Members.Select(m => m.Name));
         Assert.Equal("Now", merged.Single(t => t.Kind == "interface").Members.Single().Name);
     }
+
+    [Fact]
+    public void Reads_xml_doc_summaries_of_types_members_record_params_and_enum_values()
+    {
+        const string source = """
+            namespace Shop;
+            /// <summary>
+            /// A customer, see <see cref="Order"/>; <paramref name="Name"/> is
+            /// never <see langword="null"/>.
+            /// </summary>
+            /// <param name="Name">Full <c>legal</c> name.</param>
+            [Serializable]
+            public record Customer(string Name, int Age)
+            {
+                /// <summary>Only digits.</summary>
+                public string? TaxId { get; init; }
+                public int Points { get; init; }
+            }
+            public enum Status { /// <summary>Waiting.</summary>
+                Open, Closed }
+            """;
+
+        var nodes = TypeScanner.ScanSource(source, "Shop", null).ToList();
+        var customer = nodes.Single(t => t.Name == "Customer");
+        Assert.Equal("A customer, see Order; Name is never null.", customer.Summary);
+        Assert.Equal("Full legal name.", customer.Members.Single(m => m.Name == "Name").Summary);
+        Assert.Null(customer.Members.Single(m => m.Name == "Age").Summary);
+        Assert.Equal("Only digits.", customer.Members.Single(m => m.Name == "TaxId").Summary);
+        Assert.Null(customer.Members.Single(m => m.Name == "Points").Summary);
+        Assert.Equal("Waiting.", nodes.Single(t => t.Name == "Status").Members.Single(m => m.Name == "Open").Summary);
+    }
 }

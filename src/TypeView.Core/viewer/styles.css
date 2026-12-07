@@ -351,6 +351,7 @@ button {
 .node .row-bg.added { fill: var(--added-bg); }
 .node .row-bg.removed { fill: var(--removed-bg); }
 .node .row-bg.modified { fill: var(--modified-bg); }
+.node .row-hit { fill: transparent; }
 
 .node .chip-join { fill: var(--text-faint); font-size: 9.5px; letter-spacing: 0.06em; }
 
@@ -511,6 +512,9 @@ button {
 }
 .d-table tr:last-child td { border-bottom: none; }
 .d-table .c-name { font-weight: 550; white-space: nowrap; }
+.d-table tr.has-doc td { border-bottom: none; padding-bottom: 0; }
+.d-table tr.doc-row td { padding-top: 1px; font-size: 11.5px; color: var(--text-muted); white-space: normal; }
+.d-summary { margin: 0; line-height: 1.45; }
 .d-table .c-type { font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); }
 .d-table .c-flags { text-align: right; white-space: nowrap; }
 .pill {
