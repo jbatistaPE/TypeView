@@ -42,7 +42,9 @@ typeview src/Projects/Sidi.Projects.Domain -o out/projects-domain
   `<param>` of record parameters, shown in the details panel and as a hover hint on the
   box and on each row. In `typeview-db`, column comments (`HasComment`) show the same way.
 - One color per kind of type: class, record, struct / record struct, enum, interface.
-- One frame per namespace (can be turned off), each laid out on its own.
+- Nested namespace frames (can be turned off): every level of the name is a frame inside
+  its parent, so `Shop.Domain.Orders` sits in `Shop.Domain`, inside `Shop`. Each frame is
+  laid out on its own and titled with its last segment.
 
 In the page: drag boxes, zoom with the wheel, pan by dragging the background, search
 with `/`, filter by project and namespace, show or hide external types, and click a box
@@ -50,8 +52,8 @@ to fade everything but its own links and open its details.
 
 To unclutter: compact all boxes to their header with the toolbar button, or use the
 ▾/▸ button on a box (or double-click it) to compact or expand just that one. Click a namespace title to collapse the whole
-frame into one block (its links then point to the block), click the block to expand it,
-and drag a title to move the frame. A box or frame being dragged stops before it would
+frame, with the frames inside it, into one block (its links then point to the block); click
+the block to expand it, and drag a title to move the frame with everything inside it. A box or frame being dragged stops before it would
 overlap another one, and slides along the free axis. Box positions are kept in the browser. Export to SVG
 or PNG.
 

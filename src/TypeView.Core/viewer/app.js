@@ -54,7 +54,39 @@
     const declared = MODEL.types.filter((t) => !t.isExternal);
     PROJECTS = [...new Set(declared.map((t) => t.project))].sort();
     NAMESPACES = [...new Set(declared.map((t) => t.namespace))].sort();
+    buildFrames();
   }
+
+  /* Namespace frames nest by name: every dotted prefix (A, A.B, A.B.C) is a frame inside its parent. */
+  let PARENT = new Map(); // frame -> parent frame, or null at the top
+  let KIDS = new Map(); // frame -> child frames, sorted
+
+  function buildFrames() {
+    PARENT = new Map();
+    for (const t of LAYOUT_MODEL.types) {
+      for (let ns = nsOf(t); ns && !PARENT.has(ns);) {
+        const i = ns.startsWith('(') ? -1 : ns.lastIndexOf('.');
+        const parent = i > 0 ? ns.slice(0, i) : null;
+        PARENT.set(ns, parent);
+        ns = parent;
+      }
+    }
+    KIDS = new Map();
+    for (const [ns, parent] of [...PARENT].sort()) (KIDS.get(parent) ?? KIDS.set(parent, []).get(parent)).push(ns);
+  }
+
+  function within(ns, frame) {
+    for (let f = ns; f; f = PARENT.get(f)) if (f === frame) return true;
+    return false;
+  }
+
+  /* The frame a box sits in directly; a collapsed block sits in its parent frame. */
+  function containerOf(t) {
+    return t.isNamespace ? PARENT.get(t.ns) ?? null : nsOf(t);
+  }
+
+  const depthOf = (ns) => (PARENT.get(ns) ? depthOf(PARENT.get(ns)) + 1 : 0);
+  const frameLabel = (ns) => (PARENT.get(ns) ? ns.slice(PARENT.get(ns).length + 1) : ns);
 
   const state = {
     selected: null,
@@ -138,7 +170,7 @@
   }
 
   function posKey() {
-    return 'pos:' + DATA.root + (DB ? ':' + ctx().name : '') + (state.groupNs ? ':ns' : '');
+    return 'pos:' + DATA.root + (DB ? ':' + ctx().name : '') + (state.groupNs ? ':nested' : '');
   }
 
   function computeLayout(types, links) {
@@ -154,27 +186,44 @@
     return nodes;
   }
 
-  /* One layered layout per namespace, then the namespace blocks packed in rows. */
+  /*
+   * Nested frames, laid out inside out: a frame holds a layered layout of its own types
+   * plus its child frames, packed in rows; the top frames are packed the same way.
+   */
   function groupedLayout(types, links) {
-    const groups = new Map();
-    for (const t of types) (groups.get(nsOf(t)) ?? groups.set(nsOf(t), []).get(nsOf(t))).push(t);
-    const blocks = [...groups.keys()].sort().map((ns) => {
-      const members = groups.get(ns);
-      const ids = new Set(members.map((t) => t.id));
-      const nodes = layeredLayout(members, links.filter((l) => ids.has(l.from) && ids.has(l.to)));
-      let w = 0, h = 0;
-      for (const n of nodes.values()) {
-        w = Math.max(w, n.x + n.w);
-        h = Math.max(h, n.y + n.h);
-      }
-      return { nodes, w: w + FRAME_PAD * 2, h: h + FRAME_PAD * 2 + FRAME_HEAD };
-    });
+    const direct = new Map();
+    for (const t of types) (direct.get(nsOf(t)) ?? direct.set(nsOf(t), []).get(nsOf(t))).push(t);
 
-    // Shelf packing: rows about as wide as the square root of the total area.
+    function frameBlock(ns) {
+      const parts = (KIDS.get(ns) ?? []).map(frameBlock);
+      const own = direct.get(ns);
+      if (own) {
+        const ids = new Set(own.map((t) => t.id));
+        const nodes = layeredLayout(own, links.filter((l) => ids.has(l.from) && ids.has(l.to)));
+        let w = 0, h = 0;
+        for (const n of nodes.values()) {
+          w = Math.max(w, n.x + n.w);
+          h = Math.max(h, n.y + n.h);
+        }
+        parts.unshift({ nodes, w, h });
+      }
+      const packed = pack(parts);
+      for (const n of packed.nodes.values()) {
+        n.x += FRAME_PAD;
+        n.y += FRAME_PAD + FRAME_HEAD;
+      }
+      return { nodes: packed.nodes, w: packed.w + FRAME_PAD * 2, h: packed.h + FRAME_PAD * 2 + FRAME_HEAD };
+    }
+
+    return pack((KIDS.get(null) ?? []).map(frameBlock)).nodes;
+  }
+
+  /* Shelf packing: rows about as wide as the square root of the total area. */
+  function pack(blocks) {
     const area = blocks.reduce((s, b) => s + (b.w + FRAME_GAP) * (b.h + FRAME_GAP), 0);
     const rowWidth = Math.max(Math.sqrt(area) * 1.3, ...blocks.map((b) => b.w));
     const all = new Map();
-    let x = 0, y = 0, rowH = 0;
+    let x = 0, y = 0, rowH = 0, w = 0;
     for (const b of blocks) {
       if (x > 0 && x + b.w > rowWidth) {
         x = 0;
@@ -182,14 +231,15 @@
         rowH = 0;
       }
       for (const [id, n] of b.nodes) {
-        n.x += x + FRAME_PAD;
-        n.y += y + FRAME_PAD + FRAME_HEAD;
+        n.x += x;
+        n.y += y;
         all.set(id, n);
       }
+      w = Math.max(w, x + b.w);
       x += b.w + FRAME_GAP;
       rowH = Math.max(rowH, b.h);
     }
-    return all;
+    return { nodes: all, w, h: y + rowH };
   }
 
   /* Layered layout from EFViz: link targets sit left of the types that use them. */
@@ -493,12 +543,13 @@ ${t.summary}`;
     let links = MODEL.links.filter((l) => shown.has(l.from) && shown.has(l.to) && (state.hideJoins || l.kind !== 'manyToMany'));
     if (!state.groupNs || !state.collapsedNs.size) return { types, links };
 
-    // Collapsed namespaces become one block; their links are redirected to it.
+    // Collapsed namespaces become one block (the outermost collapsed frame); links are redirected to it.
     const blocks = new Map();
     const blockOf = new Map();
     for (const t of types) {
-      const ns = nsOf(t);
-      if (!state.collapsedNs.has(ns)) continue;
+      let ns = null;
+      for (let f = nsOf(t); f; f = PARENT.get(f)) if (state.collapsedNs.has(f)) ns = f;
+      if (!ns) continue;
       if (!blocks.has(ns)) {
         blocks.set(ns, { id: 'ns:' + ns, name: ns, ns, namespace: t.namespace, project: '', kind: 'namespace', bases: [], members: [], isExternal: false, isNamespace: true, count: 0 });
       }
@@ -521,41 +572,54 @@ ${t.summary}`;
     return { types, links };
   }
 
-  /* A collapsed namespace sits where its frame was: at the top-left of its boxes. */
-  function placeBlocks(dm) {
-    for (const b of dm.types.filter((t) => t.isNamespace)) {
-      let x = Infinity, y = Infinity;
-      for (const t of LAYOUT_MODEL.types) {
-        const n = nsOf(t) === b.ns && state.layout.get(t.id);
-        if (n) {
-          x = Math.min(x, n.x);
-          y = Math.min(y, n.y);
-        }
+  /*
+   * Frame rectangles from boxes: each frame wraps its own boxes and its child frames.
+   * entries: [container frame, rect, type count]. Returns frame -> { x, y, w, h, count }.
+   */
+  function frameRects(entries) {
+    const items = new Map(), count = new Map();
+    for (const [c, r, k] of entries) {
+      if (c == null) continue;
+      (items.get(c) ?? items.set(c, []).get(c)).push(r);
+      for (let f = c; f; f = PARENT.get(f)) count.set(f, (count.get(f) ?? 0) + k);
+    }
+    const frames = new Map();
+    const rectOf = (ns) => {
+      const rects = [...(items.get(ns) ?? [])];
+      for (const kid of KIDS.get(ns) ?? []) {
+        const r = rectOf(kid);
+        if (r) rects.push(r);
       }
+      if (!rects.length) return null;
+      const r = { ...frameAround(rects), count: count.get(ns) ?? 0 };
+      frames.set(ns, r);
+      return r;
+    };
+    for (const top of KIDS.get(null) ?? []) rectOf(top);
+    return frames;
+  }
+
+  /* A collapsed namespace sits where its frame was. */
+  function placeBlocks(dm) {
+    const blocks = dm.types.filter((t) => t.isNamespace);
+    if (!blocks.length) return;
+    const full = frameRects(LAYOUT_MODEL.types.map((t) => [nsOf(t), state.layout.get(t.id), 1]).filter(([, n]) => n));
+    for (const b of blocks) {
+      const f = full.get(b.ns);
+      if (!f) continue;
       const { w } = nodeSize(b);
-      state.layout.set(b.id, { type: b, w: Math.max(w, 240), h: HEADER_H, x: x - FRAME_PAD, y: y - FRAME_PAD - FRAME_HEAD });
+      state.layout.set(b.id, { type: b, w: Math.max(w, 240), h: HEADER_H, x: f.x, y: f.y });
     }
   }
 
-  /* Frame rectangle of each visible namespace, from the boxes inside it. */
+  /* Frame rectangle of each visible namespace. */
   function frameBoxes() {
-    const boxes = new Map();
+    const entries = [];
     for (const t of state.displayed?.types ?? []) {
-      const n = !t.isNamespace && state.layout.get(t.id);
-      if (!n) continue;
-      const b = boxes.get(nsOf(t)) ?? { x1: Infinity, y1: Infinity, x2: -Infinity, y2: -Infinity, count: 0 };
-      b.x1 = Math.min(b.x1, n.x);
-      b.y1 = Math.min(b.y1, n.y);
-      b.x2 = Math.max(b.x2, n.x + n.w);
-      b.y2 = Math.max(b.y2, n.y + n.h);
-      b.count++;
-      boxes.set(nsOf(t), b);
+      const n = state.layout.get(t.id);
+      if (n) entries.push([containerOf(t), n, t.isNamespace ? t.count : 1]);
     }
-    const frames = new Map();
-    for (const [ns, b] of boxes) {
-      frames.set(ns, { x: b.x1 - FRAME_PAD, y: b.y1 - FRAME_PAD - FRAME_HEAD, w: b.x2 - b.x1 + FRAME_PAD * 2, h: b.y2 - b.y1 + FRAME_PAD * 2 + FRAME_HEAD, count: b.count });
-    }
-    return frames;
+    return frameRects(entries);
   }
 
   /* ---------------- collisions: a drag never ends on top of another box or frame ---------------- */
@@ -566,7 +630,7 @@ ${t.summary}`;
     return a.x < b.x + b.w + GAP && b.x < a.x + a.w + GAP && a.y < b.y + b.h + GAP && b.y < a.y + a.h + GAP;
   }
 
-  /* The frame drawn around a set of boxes (same geometry as frameBoxes). */
+  /* The frame drawn around a set of rectangles. */
   function frameAround(rects) {
     const x1 = Math.min(...rects.map((r) => r.x)), y1 = Math.min(...rects.map((r) => r.y));
     const x2 = Math.max(...rects.map((r) => r.x + r.w)), y2 = Math.max(...rects.map((r) => r.y + r.h));
@@ -574,48 +638,47 @@ ${t.summary}`;
   }
 
   /*
-   * What a drag must stay clear of. boxes: sibling boxes (all boxes when not grouped).
-   * frames: other namespaces' frames and collapsed blocks, tested against the moved boxes'
-   * whole frame, since the frame stretches over every box of the namespace. fixed: the
-   * siblings that stay put and so also shape that frame.
+   * Pairs of siblings that overlap: boxes, blocks and frames that sit directly in the same
+   * frame (or at the top). Frames stretch with their boxes, so every level is checked.
    */
-  function obstaclesFor(items, ns) {
-    const movingIds = new Set(['ns:' + ns, ...items.map(([n]) => n.type.id)]);
-    const boxes = [], frames = [], fixed = [];
+  function siblingOverlaps() {
+    const groups = new Map();
+    const add = (c, key, r) => (groups.get(c) ?? groups.set(c, []).get(c)).push([key, r]);
     for (const t of state.displayed.types) {
       const n = state.layout.get(t.id);
-      if (!n || movingIds.has(t.id)) continue;
-      if (!state.groupNs) boxes.push(n);
-      else if (t.isNamespace) frames.push(n);
-      else if (nsOf(t) === ns) boxes.push(n), fixed.push(n);
+      if (n) add(state.groupNs ? containerOf(t) : null, t.id, n);
     }
-    if (state.groupNs) for (const [other, f] of frameBoxes()) if (other !== ns) frames.push(f);
-    // Overlaps that already exist (old saved positions) must not lock the drag: ignore them.
-    const start = items.map(([n]) => n);
-    const own = state.groupNs ? frameAround(fixed.concat(start)) : null;
-    return {
-      boxes: boxes.filter((o) => !start.some((r) => overlaps(r, o))),
-      frames: frames.filter((o) => !own || !overlaps(own, o)),
-      fixed,
-    };
+    if (state.groupNs) for (const [ns, f] of frameBoxes()) add(PARENT.get(ns) ?? null, 'f:' + ns, f);
+    const hits = new Set();
+    for (const list of groups.values()) {
+      for (let i = 0; i < list.length; i++) {
+        for (let j = i + 1; j < list.length; j++) if (overlaps(list[i][1], list[j][1])) hits.add(list[i][0] + '|' + list[j][0]);
+      }
+    }
+    return hits;
   }
 
-  /* Moves the boxes by (dx, dy) if they stay clear; otherwise slides along one axis, or stays put. */
-  function moveWithoutCollision(items, dx, dy, obstacles) {
+  /*
+   * Moves the boxes by (dx, dy) if no new overlap appears; otherwise slides along one axis,
+   * or stays put. allowed: overlaps that existed when the drag began (old saved positions),
+   * which must not lock the drag.
+   */
+  function moveWithoutCollision(items, dx, dy, allowed) {
     if (!items.length) return;
-    const clear = (ddx, ddy) => {
-      const moved = items.map(([n, ox, oy]) => ({ x: ox + ddx, y: oy + ddy, w: n.w, h: n.h }));
-      if (moved.some((r) => obstacles.boxes.some((o) => overlaps(r, o)))) return false;
-      if (!state.groupNs) return true;
-      const own = frameAround(obstacles.fixed.concat(moved));
-      return !obstacles.frames.some((o) => overlaps(own, o));
+    const set = ([ddx, ddy]) => {
+      for (const [n, ox, oy] of items) {
+        n.x = ox + ddx;
+        n.y = oy + ddy;
+      }
+      placeBlocks(state.displayed);
     };
-    const [cx, cy] = [items[0][0].x - items[0][1], items[0][0].y - items[0][2]];
-    const next = clear(dx, dy) ? [dx, dy] : clear(dx, cy) ? [dx, cy] : clear(cx, dy) ? [cx, dy] : [cx, cy];
-    for (const [n, ox, oy] of items) {
-      n.x = ox + next[0];
-      n.y = oy + next[1];
-    }
+    const clear = (d) => {
+      set(d);
+      for (const k of siblingOverlaps()) if (!allowed.has(k)) return false;
+      return true;
+    };
+    const cur = [items[0][0].x - items[0][1], items[0][0].y - items[0][2]];
+    set([[dx, dy], [dx, cur[1]], [cur[0], dy]].find(clear) ?? cur);
   }
 
   function redrawFrames() {
@@ -623,13 +686,14 @@ ${t.summary}`;
     if (!layer || !state.displayed) return;
     layer.innerHTML = '';
     if (!state.groupNs) return;
-    for (const [ns, f] of frameBoxes()) {
+    // Outer frames first, so inner ones draw on top of them.
+    for (const [ns, f] of [...frameBoxes()].sort((a, b) => depthOf(a[0]) - depthOf(b[0]))) {
       const { x, y, w, h } = f;
       const g = el('g', { class: 'ns-frame', 'data-ns': ns }, layer);
       el('rect', { class: 'ns-body', x, y, width: w, height: h, rx: 14 }, g);
       el('path', { class: 'ns-head', d: `M ${x} ${y + 14} a14 14 0 0 1 14 -14 h ${w - 28} a14 14 0 0 1 14 14 v ${FRAME_HEAD - 14} h ${-w} Z` }, g);
-      text(g, x + 14, y + 22, `▾ ${ns}  ·  ${f.count} types`, 'ns-title');
-      el('title', {}, g).textContent = 'Click to collapse, drag to move';
+      text(g, x + 14, y + 22, `▾ ${frameLabel(ns)}  ·  ${f.count} ${DB ? 'tables' : 'types'}`, 'ns-title');
+      el('title', {}, g).textContent = `${ns}\nClick to collapse, drag to move`;
     }
   }
 
@@ -637,7 +701,7 @@ ${t.summary}`;
     if (state.collapsedNs.has(ns)) state.collapsedNs.delete(ns);
     else state.collapsedNs.add(ns);
     store.set('collapsedNs', [...state.collapsedNs]);
-    if (state.selected && nsOf(TYPES.get(state.selected) ?? {}) === ns) closeDetails();
+    if (state.selected && within(nsOf(TYPES.get(state.selected) ?? {}), ns)) closeDetails();
     render(false);
   }
 
@@ -944,8 +1008,8 @@ ${t.summary}`;
   let drag = null;
 
   function startFrameDrag(ns, ev) {
-    const moving = [...state.layout.values()].filter((n) => !n.type.isNamespace && nsOf(n.type) === ns);
-    return { kind: 'frame', ns, moving: moving.map((n) => [n, n.x, n.y]), startX: ev.clientX, startY: ev.clientY, moved: false };
+    const moving = [...state.layout.values()].filter((n) => !n.type.isNamespace && within(nsOf(n.type), ns));
+    return { kind: 'frame', ns, moving: moving.map((n) => [n, n.x, n.y]), allowed: siblingOverlaps(), startX: ev.clientX, startY: ev.clientY, moved: false };
   }
 
   host.addEventListener('pointerdown', (ev) => {
@@ -962,7 +1026,7 @@ ${t.summary}`;
     } else if (nodeEl) {
       const id = nodeEl.dataset.entity;
       const node = state.layout.get(id);
-      drag = { kind: 'node', id, node, startX: ev.clientX, startY: ev.clientY, origX: node.x, origY: node.y, moved: false, el: nodeEl };
+      drag = { kind: 'node', id, node, allowed: siblingOverlaps(), startX: ev.clientX, startY: ev.clientY, origX: node.x, origY: node.y, moved: false, el: nodeEl };
     } else if (!ev.target.closest('.edge')) {
       drag = { kind: 'pan', startX: ev.clientX, startY: ev.clientY, origX: state.view.x, origY: state.view.y, moved: false };
       host.classList.add('panning');
@@ -980,14 +1044,12 @@ ${t.summary}`;
       state.view.y = drag.origY + dy;
       applyViewTransform();
     } else if (drag.kind === 'node' && drag.moved) {
-      drag.obstacles ??= obstaclesFor([[drag.node]], nsOf(drag.node.type));
-      moveWithoutCollision([[drag.node, drag.origX, drag.origY]], dx / state.view.k, dy / state.view.k, drag.obstacles);
+      moveWithoutCollision([[drag.node, drag.origX, drag.origY]], dx / state.view.k, dy / state.view.k, drag.allowed);
       drag.el.setAttribute('transform', `translate(${drag.node.x},${drag.node.y})`);
       redrawFrames();
       redrawEdges();
     } else if (drag.kind === 'frame' && drag.moved) {
-      drag.obstacles ??= obstaclesFor(drag.moving, drag.ns);
-      moveWithoutCollision(drag.moving, dx / state.view.k, dy / state.view.k, drag.obstacles);
+      moveWithoutCollision(drag.moving, dx / state.view.k, dy / state.view.k, drag.allowed);
       render(false);
     }
   });
