@@ -925,10 +925,15 @@ ${t.summary}`;
         (m.isNullable ? '<span class="pill">NULL</span>' : '') +
         (CHANGE_PILL[m.change] ?? '');
       const row = (m) => {
-        const wrap = m.kind === 'method' || m.kind === 'constructor' ? ' wrap' : '';
         const access = m.access && m.access !== 'public' ? `<span class="c-access">${esc(m.access)}</span>` : '';
-        return `<tr${m.summary ? ' class="has-doc"' : ''}><td class="c-name${wrap}">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${access}${flags(m)}</td></tr>` +
-          (m.summary ? `<tr class="doc-row"><td colspan="3">${esc(m.summary)}</td></tr>` : '');
+        const doc = m.summary ? `<tr class="doc-row"><td colspan="3">${esc(m.summary)}</td></tr>` : '';
+        const cls = m.summary ? ' class="has-doc"' : '';
+        if (m.kind === 'method' || m.kind === 'constructor') {
+          // Signatures are long: full width, with the return type and modifiers on a line below.
+          const ret = m.type ? `<span class="c-type">→ ${esc(m.type)}</span>` : '';
+          return `<tr${cls}><td colspan="3"><div class="c-sig">${esc(m.name)}</div><div class="c-sig-meta">${ret}${access}</div></td></tr>` + doc;
+        }
+        return `<tr${cls}><td class="c-name">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${access}${flags(m)}</td></tr>` + doc;
       };
       // One collapsible section per kind of member; the box itself shows only the first group.
       const all = t.members.concat(t.extra ?? []);
