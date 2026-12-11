@@ -31,7 +31,8 @@ public static class TypeScanner
             var display = name + ((decl as TypeDeclarationSyntax)?.TypeParameterList?.ToString() ?? "");
             var id = ns.Length > 0 ? $"{ns}.{name}" : name;
             var bases = decl.BaseList?.Types.Select(t => t.Type.ToString()).ToList() ?? [];
-            yield return new TypeNode(id, display, ns, project, KindOf(decl), bases, MembersOf(decl), file, IsExternal: false, Summary: Doc(decl, "summary"));
+            yield return new TypeNode(id, display, ns, project, KindOf(decl), bases, MembersOf(decl), file, IsExternal: false,
+                Summary: Doc(decl, "summary"), Extra: ExtraOf(decl));
         }
     }
 
@@ -49,27 +50,78 @@ public static class TypeScanner
     private static List<Member> MembersOf(BaseTypeDeclarationSyntax decl)
     {
         if (decl is EnumDeclarationSyntax e)
-            return e.Members.Select(m => new Member(m.Identifier.Text, m.EqualsValue?.Value.ToString() ?? "", false, false, Summary: Doc(m, "summary"))).ToList();
+            return e.Members.Select(m => new Member(m.Identifier.Text, m.EqualsValue?.Value.ToString() ?? "", false, false,
+                Summary: Doc(m, "summary"), Kind: "value", Access: "public")).ToList();
 
         var type = (TypeDeclarationSyntax)decl;
         var members = new List<Member>();
 
         if (type.ParameterList is { } parameters)
             foreach (var p in parameters.Parameters.Where(p => p.Type is not null))
-                members.Add(ToMember(p.Identifier.Text, p.Type!, Doc(decl, "param", p.Identifier.Text)));
+                members.Add(ToMember(p.Identifier.Text, p.Type!, Doc(decl, "param", p.Identifier.Text), "parameter", "public"));
 
-        var isInterface = decl is InterfaceDeclarationSyntax;
-        foreach (var prop in type.Members.OfType<PropertyDeclarationSyntax>())
-        {
-            if (prop.Modifiers.Any(SyntaxKind.StaticKeyword)) continue;
-            if (!isInterface && !prop.Modifiers.Any(SyntaxKind.PublicKeyword)) continue;
-            members.Add(ToMember(prop.Identifier.Text, prop.Type, Doc(prop, "summary")));
-        }
+        foreach (var prop in type.Members.OfType<PropertyDeclarationSyntax>().Where(IsRow))
+            members.Add(ToMember(prop.Identifier.Text, prop.Type, Doc(prop, "summary"), "property", Access(prop)));
         return members;
     }
 
-    private static Member ToMember(string name, TypeSyntax type, string? summary) =>
-        new(name, type.ToString(), LinkBuilder.CollectionElement(type) is not null, type is NullableTypeSyntax, Summary: summary);
+    /// <summary>Box rows: public instance properties (every property of an interface).</summary>
+    private static bool IsRow(PropertyDeclarationSyntax prop) =>
+        !prop.Modifiers.Any(SyntaxKind.StaticKeyword)
+        && (prop.Parent is InterfaceDeclarationSyntax || prop.Modifiers.Any(SyntaxKind.PublicKeyword));
+
+    /// <summary>Everything else the type declares, for the details panel.</summary>
+    private static List<Member> ExtraOf(BaseTypeDeclarationSyntax decl)
+    {
+        var extra = new List<Member>();
+        if (decl is not TypeDeclarationSyntax type) return extra;
+        foreach (var m in type.Members)
+        {
+            var doc = Doc(m, "summary");
+            switch (m)
+            {
+                case PropertyDeclarationSyntax p when !IsRow(p):
+                    extra.Add(ToMember(p.Identifier.Text, p.Type, doc, "property", Access(p)));
+                    break;
+                case FieldDeclarationSyntax f:
+                    foreach (var v in f.Declaration.Variables)
+                        extra.Add(ToMember(v.Identifier.Text, f.Declaration.Type, doc, "field", Access(f)));
+                    break;
+                case ConstructorDeclarationSyntax c:
+                    extra.Add(new Member(c.Identifier.Text + Flat(c.ParameterList), "", false, false, Summary: doc, Kind: "constructor", Access: Access(c)));
+                    break;
+                case MethodDeclarationSyntax md:
+                    extra.Add(new Member(md.Identifier.Text + Flat(md.TypeParameterList) + Flat(md.ParameterList), md.ReturnType.ToString(), false, false,
+                        Summary: doc, Kind: "method", Access: Access(md)));
+                    break;
+                case EventFieldDeclarationSyntax ef:
+                    foreach (var v in ef.Declaration.Variables)
+                        extra.Add(ToMember(v.Identifier.Text, ef.Declaration.Type, doc, "event", Access(ef)));
+                    break;
+                case EventDeclarationSyntax ev:
+                    extra.Add(ToMember(ev.Identifier.Text, ev.Type, doc, "event", Access(ev)));
+                    break;
+            }
+        }
+        return extra;
+    }
+
+    /// <summary>Modifiers as written; with no accessibility keyword, the C# default for the member.</summary>
+    private static string Access(MemberDeclarationSyntax m)
+    {
+        var mods = m.Modifiers.Select(t => t.Text).ToList();
+        string[] accessibility = ["public", "private", "protected", "internal", "file"];
+        if (!mods.Any(accessibility.Contains)) mods.Insert(0, m.Parent is InterfaceDeclarationSyntax ? "public" : "private");
+        return string.Join(' ', mods);
+    }
+
+    private static string Flat(SyntaxNode? node) =>
+        node is null ? "" : string.Join(' ', node.ToString().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Replace("( ", "(").Replace(" )", ")");
+
+    private static Member ToMember(string name, TypeSyntax type, string? summary, string kind, string access) =>
+        new(name, type.ToString(), LinkBuilder.CollectionElement(type) is not null, type is NullableTypeSyntax,
+            Summary: summary, Kind: kind, Access: access);
 
     /// <summary>
     /// Plain text of a /// tag on the node (summary, or the param named paramName), with
@@ -109,5 +161,6 @@ public static class TypeScanner
         Bases = a.Bases.Concat(b.Bases).Distinct().ToList(),
         Members = a.Members.Concat(b.Members).DistinctBy(m => m.Name).ToList(),
         Summary = a.Summary ?? b.Summary,
+        Extra = (a.Extra ?? []).Concat(b.Extra ?? []).DistinctBy(m => (m.Kind, m.Name)).ToList(),
     };
 }

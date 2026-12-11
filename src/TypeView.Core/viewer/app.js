@@ -129,8 +129,9 @@
   const ROW_H = 22;
   const PAD_X = 12;
   const MAX_ROWS = 16;
-  const COL_GAP_X = 150;
-  const NODE_GAP_Y = 42;
+  const ROW_GAP_X = 60; // between boxes in a row
+  const NODE_GAP_Y = 42; // between wrapped rows of one layer
+  const LAYER_GAP_Y = 110; // between inheritance layers, room for the lines
 
   function subtitle(t) {
     if (t.isExternal) return 'external';
@@ -170,7 +171,8 @@
   }
 
   function posKey() {
-    return 'pos:' + DATA.root + (DB ? ':' + ctx().name : '') + (state.groupNs ? ':nested' : '');
+    // The suffix changes with the layout algorithm, so positions saved by an older one are dropped.
+    return 'pos:' + DATA.root + (DB ? ':' + ctx().name : '') + (state.groupNs ? ':nested' : '') + ':topdown';
   }
 
   function computeLayout(types, links) {
@@ -242,7 +244,11 @@
     return { nodes: all, w, h: y + rowH };
   }
 
-  /* Layered layout from EFViz: link targets sit left of the types that use them. */
+  /*
+   * Layered layout, top down by inheritance: a base type (or interface) sits above the types
+   * that derive from it. Other links only order the boxes within a row, so related types stay
+   * close. A layer wider than the row limit wraps onto more rows.
+   */
   function layeredLayout(types, links) {
     const nodes = new Map();
     for (const t of types) {
@@ -253,9 +259,10 @@
     const layerOf = new Map();
     for (const id of nodes.keys()) layerOf.set(id, 0);
     const structural = links.filter((l) => l.from !== l.to && nodes.has(l.from) && nodes.has(l.to));
+    const hierarchy = structural.filter((l) => l.kind === 'inherits' || l.kind === 'implements');
     for (let pass = 0; pass < 12; pass++) {
       let changed = false;
-      for (const l of structural) {
+      for (const l of hierarchy) {
         const want = layerOf.get(l.to) + 1;
         if (layerOf.get(l.from) < want && want < 24) {
           layerOf.set(l.from, want);
@@ -288,19 +295,31 @@
       }
     }
 
-    let x = 0;
-    const layerHeights = compact.map((layer) => layer.reduce((s, n) => s + nodes.get(n).h + NODE_GAP_Y, -NODE_GAP_Y));
-    const maxH = Math.max(...layerHeights, 0);
-    compact.forEach((layer, li) => {
-      const colW = Math.max(...layer.map((n) => nodes.get(n).w));
-      let y = (maxH - layerHeights[li]) / 2;
+    // Rows: each layer in order, wrapped at about 1.4x the side of a square holding every box.
+    const area = [...nodes.values()].reduce((s, n) => s + (n.w + ROW_GAP_X) * (n.h + NODE_GAP_Y), 0);
+    const limit = Math.max(Math.sqrt(area) * 1.4, ...[...nodes.values()].map((n) => n.w));
+    const rows = [];
+    for (const layer of compact) {
+      let row = null;
       for (const id of layer) {
-        const node = nodes.get(id);
-        node.x = x + (colW - node.w) / 2;
-        node.y = y;
-        y += node.h + NODE_GAP_Y;
+        const w = nodes.get(id).w;
+        if (!row || row.w + ROW_GAP_X + w > limit) rows.push((row = { ids: [], w: -ROW_GAP_X, newLayer: !row }));
+        row.ids.push(id);
+        row.w += ROW_GAP_X + w;
       }
-      x += colW + COL_GAP_X;
+    }
+    const widest = Math.max(...rows.map((r) => r.w), 0);
+    let y = 0;
+    rows.forEach((row, i) => {
+      if (i > 0) y += row.newLayer ? LAYER_GAP_Y : NODE_GAP_Y;
+      let x = (widest - row.w) / 2;
+      for (const id of row.ids) {
+        const node = nodes.get(id);
+        node.x = x;
+        node.y = y;
+        x += node.w + ROW_GAP_X;
+      }
+      y += Math.max(...row.ids.map((id) => nodes.get(id).h));
     });
     return nodes;
   }
@@ -842,6 +861,7 @@ ${t.summary}`;
     setModel();
     buildFilters();
     render(true);
+    relayoutIfOverlapping();
     renderTimeline();
     fitToView();
   }
@@ -904,12 +924,28 @@ ${t.summary}`;
         (m.isCollection ? '<span class="pill">MANY</span>' : '') +
         (m.isNullable ? '<span class="pill">NULL</span>' : '') +
         (CHANGE_PILL[m.change] ?? '');
-      const rows = t.members
-        .map((m) => `<tr${m.summary ? ' class="has-doc"' : ''}><td class="c-name">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${flags(m)}</td></tr>` +
-          (m.summary ? `<tr class="doc-row"><td colspan="3">${esc(m.summary)}</td></tr>` : ''))
-        .join('');
-      const title = DB ? 'Columns' : t.kind === 'enum' ? 'Values' : 'Members';
-      section(body, `${title} (${t.members.length})`, `<table class="d-table">${rows}</table>`);
+      const row = (m) => {
+        const wrap = m.kind === 'method' || m.kind === 'constructor' ? ' wrap' : '';
+        const access = m.access && m.access !== 'public' ? `<span class="c-access">${esc(m.access)}</span>` : '';
+        return `<tr${m.summary ? ' class="has-doc"' : ''}><td class="c-name${wrap}">${esc(m.name)}</td><td class="c-type">${esc(m.type)}</td><td class="c-flags">${access}${flags(m)}</td></tr>` +
+          (m.summary ? `<tr class="doc-row"><td colspan="3">${esc(m.summary)}</td></tr>` : '');
+      };
+      // One collapsible section per kind of member; the box itself shows only the first group.
+      const all = t.members.concat(t.extra ?? []);
+      const groups = DB
+        ? [['Columns', all]]
+        : t.kind === 'enum'
+          ? [['Values', all]]
+          : [
+              ['Properties', all.filter((m) => m.kind === 'property' || m.kind === 'parameter' || !m.kind)],
+              ['Fields', all.filter((m) => m.kind === 'field')],
+              ['Constructors', all.filter((m) => m.kind === 'constructor')],
+              ['Methods', all.filter((m) => m.kind === 'method')],
+              ['Events', all.filter((m) => m.kind === 'event')],
+            ];
+      for (const [title, list] of groups) {
+        if (list.length) section(body, title, `<table class="d-table">${list.map(row).join('')}</table>`, list.length);
+      }
     }
 
     const links = state.displayed.links.filter((l) => l.from === id || l.to === id);
@@ -923,18 +959,27 @@ ${t.summary}`;
           return `<div class="rel-item" data-target="${esc(other)}">${outgoing ? out : inc}<div><div class="rel-what">${esc(nameOf(other))}</div><div class="rel-meta">${esc(describe(l))}</div></div></div>`;
         })
         .join('');
-      section(body, `Links (${links.length})`, html);
+      section(body, 'Links', html, links.length);
     }
 
     body.querySelectorAll('.rel-item').forEach((elm) => elm.addEventListener('click', () => focusType(elm.dataset.target)));
     $('details').classList.add('open');
   }
 
-  function section(parent, title, innerHTML) {
-    const div = document.createElement('div');
-    div.className = 'd-section';
-    div.innerHTML = `<h4>${esc(title)}</h4>${innerHTML}`;
-    parent.appendChild(div);
+  /* A collapsible panel section; which ones are closed is remembered across boxes and visits. */
+  function section(parent, title, innerHTML, count) {
+    const closed = new Set(store.get('closedSections', []));
+    const d = document.createElement('details');
+    d.className = 'd-section';
+    d.open = !closed.has(title);
+    d.innerHTML = `<summary><h4>${esc(title)}${count === undefined ? '' : ` (${count})`}</h4></summary>${innerHTML}`;
+    d.addEventListener('toggle', () => {
+      const now = new Set(store.get('closedSections', []));
+      if (d.open) now.delete(title);
+      else now.add(title);
+      store.set('closedSections', [...now]);
+    });
+    parent.appendChild(d);
   }
 
   function closeDetails() {
@@ -1094,6 +1139,19 @@ ${t.summary}`;
     if (state.compactOverride.has(id)) state.compactOverride.delete(id);
     else state.compactOverride.add(id);
     render(false);
+    relayoutIfOverlapping();
+  }
+
+  /*
+   * Saved positions (or a box that grew when expanded) can leave boxes or frames on top of each
+   * other: then the layout is redone from scratch, dropping the dragged positions.
+   */
+  function relayoutIfOverlapping() {
+    if (!siblingOverlaps().size) return false;
+    store.set(posKey(), {});
+    render(true);
+    toast('Layout redone: some boxes overlapped');
+    return true;
   }
 
   /* ---------------- search ---------------- */
@@ -1202,6 +1260,7 @@ ${t.summary}`;
     store.set('groupNs', state.groupNs);
     $('toggleGroups').classList.toggle('active', state.groupNs);
     render(true);
+    relayoutIfOverlapping();
     fitToView();
     toast(state.groupNs ? 'Grouped by namespace' : 'Namespace groups off');
   });
@@ -1212,6 +1271,7 @@ ${t.summary}`;
     store.set('compactAll', state.compactAll);
     $('toggleCompact').classList.toggle('active', state.compactAll);
     render(true);
+    relayoutIfOverlapping();
     fitToView();
     toast(state.compactAll ? 'Boxes compacted (▸ on a box expands just that one)' : 'Boxes expanded');
   });
@@ -1406,6 +1466,7 @@ ${t.summary}`;
   $('toggleCompact').classList.toggle('active', state.compactAll);
   syncModeIcon();
   render(true);
+  relayoutIfOverlapping();
   fitToView();
   if (DATA.warnings?.length) console.warn('TypeView warnings:', DATA.warnings);
 })();

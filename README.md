@@ -45,16 +45,23 @@ typeview src/Projects/Sidi.Projects.Domain -o out/projects-domain
 - Nested namespace frames (can be turned off): every level of the name is a frame inside
   its parent, so `Shop.Domain.Orders` sits in `Shop.Domain`, inside `Shop`. Each frame is
   laid out on its own and titled with its last segment.
+- Top-down by inheritance: a base type or interface sits above the types that derive from
+  it, like parent and child. Other links only order the boxes within a row; a long row wraps.
 
 In the page: drag boxes, zoom with the wheel, pan by dragging the background, search
 with `/`, filter by project and namespace, show or hide external types, and click a box
-to fade everything but its own links and open its details.
+to fade everything but its own links and open its details. The details panel lists the
+type's members in sections that open and close on a click (and stay that way): properties,
+fields, constructors, methods with their signatures, and events, each with its modifiers
+(`private`, `static`…) and doc summary. The box itself keeps only the public properties.
 
 To unclutter: compact all boxes to their header with the toolbar button, or use the
 ▾/▸ button on a box (or double-click it) to compact or expand just that one. Click a namespace title to collapse the whole
 frame, with the frames inside it, into one block (its links then point to the block); click
 the block to expand it, and drag a title to move the frame with everything inside it. A box or frame being dragged stops before it would
-overlap another one, and slides along the free axis. Box positions are kept in the browser. Export to SVG
+overlap another one, and slides along the free axis. Box positions are kept in the browser;
+when they would leave boxes on top of each other (on opening the page, or after a box is
+expanded) the layout is redone automatically. Export to SVG
 or PNG.
 
 ## Database view: typeview-db

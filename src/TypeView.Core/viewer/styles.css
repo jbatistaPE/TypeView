@@ -496,6 +496,12 @@ button {
   flex: 1;
 }
 .d-section { margin-bottom: 18px; }
+.d-section > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 6px; user-select: none; }
+.d-section > summary::-webkit-details-marker { display: none; }
+.d-section > summary::before { content: '▾'; color: var(--text-faint); font-size: 11px; margin-bottom: 8px; }
+.d-section:not([open]) > summary::before { content: '▸'; }
+.d-section:not([open]) > summary h4 { margin-bottom: 0; }
+.d-section:not([open]) > summary::before { margin-bottom: 0; }
 .d-section h4 {
   font-size: 11px;
   text-transform: uppercase;
@@ -512,6 +518,8 @@ button {
 }
 .d-table tr:last-child td { border-bottom: none; }
 .d-table .c-name { font-weight: 550; white-space: nowrap; }
+.d-table .c-name.wrap { white-space: normal; word-break: break-word; font-family: var(--mono); font-size: 11.5px; font-weight: 500; }
+.d-table .c-access { color: var(--text-faint); font-size: 11px; margin-right: 4px; white-space: nowrap; }
 .d-table tr.has-doc td { border-bottom: none; padding-bottom: 0; }
 .d-table tr.doc-row td { padding-top: 1px; font-size: 11.5px; color: var(--text-muted); white-space: normal; }
 .d-summary { margin: 0; line-height: 1.45; }

@@ -78,4 +78,53 @@ public class TypeScannerTests
         Assert.Null(customer.Members.Single(m => m.Name == "Points").Summary);
         Assert.Equal("Waiting.", nodes.Single(t => t.Name == "Status").Members.Single(m => m.Name == "Open").Summary);
     }
+
+    [Fact]
+    public void Lists_fields_constructors_methods_events_and_hidden_properties_as_extra()
+    {
+        const string source = """
+            namespace Shop;
+            public class Cart
+            {
+                private readonly List<int> _items = new();
+                public const int Max = 10;
+                /// <summary>Makes an empty cart.</summary>
+                public Cart() { }
+                internal Cart(
+                    int capacity,
+                    string owner
+                ) { }
+                public int Count { get; }
+                protected int Version { get; set; }
+                public static Cart Empty { get; } = new();
+                public event EventHandler? Changed;
+                public void Add(int item) { }
+                T Find<T>(string key) => default!;
+            }
+            public interface IRepo { void Save(Cart cart); }
+            """;
+
+        var nodes = TypeScanner.ScanSource(source, "Shop", null).ToList();
+        var cart = nodes.Single(t => t.Name == "Cart");
+        Assert.Equal(["Count"], cart.Members.Select(m => m.Name));
+        Assert.Equal(("property", "public"), (cart.Members[0].Kind, cart.Members[0].Access));
+
+        var extra = cart.Extra!.Select(m => $"{m.Kind}|{m.Access}|{m.Name}|{m.Type}").ToList();
+        Assert.Equal(
+        [
+            "field|private readonly|_items|List<int>",
+            "field|public const|Max|int",
+            "constructor|public|Cart()|",
+            "constructor|internal|Cart(int capacity, string owner)|",
+            "property|protected|Version|int",
+            "property|public static|Empty|Cart",
+            "event|public|Changed|EventHandler?",
+            "method|public|Add(int item)|void",
+            "method|private|Find<T>(string key)|T",
+        ], extra);
+        Assert.Equal("Makes an empty cart.", cart.Extra![2].Summary);
+
+        var save = Assert.Single(nodes.Single(t => t.Name == "IRepo").Extra!);
+        Assert.Equal("method|public|Save(Cart cart)|void", $"{save.Kind}|{save.Access}|{save.Name}|{save.Type}");
+    }
 }
